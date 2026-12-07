@@ -1,6 +1,6 @@
 # Test matrix
 
-Version: `0.1.0-beta.1`  
+Version: `0.1.0`  
 Engine tests: **29** (6 hook-runner, 20 event-handler, 3 example)  
 Live checks: 7 event paths (see below)
 

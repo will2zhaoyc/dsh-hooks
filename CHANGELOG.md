@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0] - 2026-12-07
+
+First non-beta release.
+
+### Changed
+
+- Plugin Manager icon now uses `assets/icon-180.png` (the cleaned Gemini
+  fishhook PNG), matching the marketplace tile. Removed the unused early
+  `icon.svg` sketch.
+- Promotes `0.1.0-beta.1`; no event API changes.
+
 ## [0.1.0-beta.1] - 2026-12-07
 
 ### Fixed

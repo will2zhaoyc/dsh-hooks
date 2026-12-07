@@ -52,7 +52,8 @@ functions are complementary, not duplicate.
 Current marketplace tile: `assets/icon-180.png`, cleaned from a Gemini-generated
 fishhook JPEG. The checkerboard was a baked-in transparency preview, not real
 alpha; the checked background was removed and the PNG now has real transparency
-outside the rounded tile. The DSH Plugin Manager icon still uses `icon.svg`.
+outside the rounded tile. The DSH Plugin Manager and the marketplace use the
+same PNG; the obsolete early `icon.svg` sketch has been removed.
 
 If you replace it, keep the filename `assets/icon-180.png`. Final prompt:
 

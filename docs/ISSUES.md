@@ -1,6 +1,6 @@
 # Test findings and fixes
 
-Version: `0.1.0-beta.1`
+Version: `0.1.0`
 
 ## Fixed in this pass
 

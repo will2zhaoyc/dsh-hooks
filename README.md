@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-beta-yellow)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.1.0-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A native DeepSeek Harness hooks engine. It reads a Claude Code-shaped
@@ -17,20 +17,22 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.1.0-beta.1**. Tested against DSH `0.2.2-rc.5`.
-This is a public beta: the hook config schema is `version: 1`; the engine is
-tested across 29 automated tests and 7 live event paths. See
+Current version: **0.1.0**. Tested against DSH `0.2.2-rc.5`.
+This is the first non-beta release: the hook config schema is `version: 1`; the
+engine is tested across 29 automated tests and 7 live event paths. See
 [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-beta.1` under the `beta` tag:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0` under `latest`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@beta
+npm install @will2zhaoyc/dsh-hooks@0.1.0
+# or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
-The previous `alpha` tag remains on `0.1.0-alpha.3`.
+The previous `beta` tag remains on `0.1.0-beta.1`; `alpha` remains on
+`0.1.0-alpha.3`.
 
 Or install this directory as a local bundle:
 
@@ -178,13 +180,13 @@ The suite has no runtime dependencies. CI runs the same command on Node 22 and 2
 
 ## Versioning
 
-- `0.1.0-beta.1` is the current public beta: core events, Stop steering and
-  live SubagentStop/SessionEnd payloads are tested. `PermissionRequest` and
-  observe-only event blocking remain open.
+- `0.1.0` is the first non-beta release: core events, Stop steering, live
+  SubagentStop/SessionEnd payloads, and the fishhook Plugin Manager icon.
+  `PermissionRequest` and observe-only event blocking remain open.
 - Pre-1.0 semver applies: breaking changes may land in a minor bump
   (`0.1.x` → `0.2.0`). The hook config carries its own `version` field so a
   future schema can migrate explicitly.
-- Planned path: `0.1.0-beta.x` → `0.1.0`.
+- Planned path: `0.1.x` fixes → `0.2.0` for new event coverage.
 
 ## Marketplace
 
