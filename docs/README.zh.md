@@ -1,27 +1,33 @@
 # DSH hooks（中文）
 
-[English](README.md) | 中文
+[English](../README.md) | 中文
 
 一个适配 DeepSeek Harness 的原生 hooks 引擎，**不是** Claude Code 桥接器。
 它读取 Claude Code 形状的 `hooks.json`，按事件/matcher 执行命令，把退出码和
 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
-当前版本：**0.1.0-alpha.1**，在 DSH `0.2.2-rc.5` 上测试。早期 alpha，
+当前版本：**0.1.0-alpha.2**，在 DSH `0.2.2-rc.5` 上测试。早期 alpha，
 配置结构暂定 `version: 1`，事件覆盖和 API 可能变化；见
-[CHANGELOG.md](CHANGELOG.md)。
+[CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-还没有发布到 npm。把仓库目录作为本地 bundle 安装：
+已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.0-alpha.2`（`alpha` tag）：
+
+```sh
+npm install @will2zhaoyc/dsh-hooks@alpha
+```
+
+也可以把仓库目录作为本地 bundle 安装：
 
 - **Plugins** > **Add plugin**，选择仓库目录；或
 - 在支持 `plugin_manager` 的 agent 里，用 `install_bundle` 指向该目录。
 
-安装后是本地 link，移动源码目录需要重新安装。
+本地安装是 link，移动源码目录需要重新安装。
 
 ## 示例
 
-[`examples/toolchain`](examples/toolchain) 是作者自己的 macOS
+[`examples/toolchain`](../examples/toolchain) 是作者自己的 macOS
 Homebrew + mise + OrbStack 配置：PreToolUse 守卫、SessionStart 项目提示、
 BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后按自己的
 机器改包名列表即可。
@@ -44,7 +50,7 @@ BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后
 ## 配置
 
 默认 `~/.dsh/hooks.json`，可用 `DSH_HOOKS_CONFIG` 覆盖。完整字段和事件映射见
-[README.md](README.md)；最小示例：
+[README.md](../README.md)；最小示例：
 
 ```json
 {
@@ -71,4 +77,4 @@ npm test
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](../LICENSE)。

@@ -1,6 +1,9 @@
 # DSH hooks
 
+[English](README.md) | [简体中文](docs/README.zh.md)
+
 [![status](https://img.shields.io/badge/status-alpha-orange)](CHANGELOG.md)
+[![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A native DeepSeek Harness hooks engine. It reads a Claude Code-shaped
 `hooks.json`, matches events and tool names, runs commands with JSON on stdin,
@@ -14,20 +17,26 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.1.0-alpha.1**. Tested against DSH `0.2.2-rc.5`.
+Current version: **0.1.0-alpha.2**. Tested against DSH `0.2.2-rc.5`.
 This is an early alpha: the hook config schema is `version: 1`, but the plugin
 API and event coverage may change before `0.1.0`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-Not published to npm yet. Install this directory as a local bundle:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-alpha.2` under the `alpha` tag:
+
+```sh
+npm install @will2zhaoyc/dsh-hooks@alpha
+```
+
+Or install this directory as a local bundle:
 
 - **Plugins** > **Add plugin** and select the repository directory; or
 - with an agent that has `plugin_manager`, call `install_bundle` with this
   directory as the target.
 
-The bundle is linked into the profile. Keep the source directory in place; if
-you move it, reinstall from the new path.
+The local bundle is linked into the profile. Keep the source directory in
+place; if you move it, reinstall from the new path.
 
 ## Example
 

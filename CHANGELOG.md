@@ -1,8 +1,20 @@
 # Changelog
 
+## [0.1.0-alpha.2] - 2026-12-07
+
+### Fixed
+
+- npm package README now uses the English `README.md`; the Chinese README moved
+  to `docs/README.zh.md` so npm does not select it as the package readme.
+- Documented the npm `alpha` install and the current `latest` tag behavior.
+
 ## [0.1.0-alpha.1] - 2026-12-07
 
 Initial public alpha.
+
+### Published
+
+- npm: `@will2zhaoyc/dsh-hooks@0.1.0-alpha.1` (`alpha` dist-tag).
 
 ### Added
 

@@ -1,6 +1,6 @@
 {
   "name": "@will2zhaoyc/dsh-hooks",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, matchers, commands, and decisions.",
   "type": "module",
   "author": "will2zhaoyc",
@@ -45,7 +45,6 @@
     "examples",
     "icon.svg",
     "README.md",
-    "README.zh.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
