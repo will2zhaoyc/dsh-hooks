@@ -186,6 +186,11 @@ The suite has no runtime dependencies. CI runs the same command on Node 22 and 2
   future schema can migrate explicitly.
 - Planned path: `0.1.0-beta.x` → `0.1.0`.
 
+## Marketplace
+
+Submission entry, timing, and the icon note live in
+[docs/MARKETPLACE.md](docs/MARKETPLACE.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
