@@ -47,20 +47,38 @@ This plugin is decision-oriented: Claude Code-shaped `PreToolUse` /
 deny, ask, block, steer, or inject context. The shared name is historical; the
 functions are complementary, not duplicate.
 
-## Icon prompt (optional replacement)
+## Icon
 
-If you want an AI-generated alternative, keep the filename `assets/icon-180.png`:
+Current marketplace tile: `assets/icon-180.png`, cleaned from a Gemini-generated
+fishhook JPEG. The checkerboard was a baked-in transparency preview, not real
+alpha; the checked background was removed and the PNG now has real transparency
+outside the rounded tile. The DSH Plugin Manager icon still uses `icon.svg`.
+
+If you replace it, keep the filename `assets/icon-180.png`. Final prompt:
 
 ```text
-1024x1024 flat vector app icon for a developer tool called "DSH hooks".
-Dark navy rounded-square tile (#0F172A), centered bold abstract fishhook /
-event-hook symbol, blue-to-indigo gradient (#0EA5E9 -> #2563EB), one small white
-terminal chevron accent, thick rounded strokes, geometric, high contrast, no text,
-no letters, no 3D, no photorealism, no mockup, no border, transparent outside the
-rounded square, crisp at 96px. PNG.
+Create a 1024x1024 PNG app icon for a developer tool named "DSH hooks".
 
-Negative: text, watermark, thin lines, complex details, white background, photo,
-3D render, shadow, mockup, border.
+Single centered symbol: a bold abstract fishhook — a thick J-shaped hook with a
+small round eye at the top and a pointed barb at the tip. It fills about 60–70%
+of the canvas. Flat vector, thick rounded strokes, geometric, high contrast,
+no other icons.
+
+Background: full-bleed dark navy #0F172A rounded-square tile, corner radius about
+22% of the canvas, transparent outside the rounded corners. No white background.
+
+Color: the hook uses a smooth blue-to-indigo gradient, #0EA5E9 top-left to
+#2563EB bottom-right. No extra colors.
+
+No text, no letters, no numbers, no terminal window, no shield, no 3D, no
+photorealism, no mockup, no drop shadow, no border, no watermark, no small
+details. Must stay legible at 96x96.
+
+Output: 1024x1024 PNG, square, alpha.
+
+Negative: text, letters, numbers, watermark, white background, photo, 3D render,
+shadow, mockup, border, thin lines, complex details, multiple icons, shield,
+terminal window.
 ```
 
 Resize to 180 px without changing the name:
@@ -68,3 +86,4 @@ Resize to 180 px without changing the name:
 ```sh
 sips -z 180 180 icon.png --out assets/icon-180.png
 ```
+
