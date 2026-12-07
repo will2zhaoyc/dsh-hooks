@@ -6,13 +6,13 @@
 它读取 Claude Code 形状的 `hooks.json`，按事件/matcher 执行命令，把退出码和
 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
-当前版本：**0.1.0-alpha.2**，在 DSH `0.2.2-rc.5` 上测试。早期 alpha，
+当前版本：**0.1.0-alpha.3**，在 DSH `0.2.2-rc.5` 上测试。早期 alpha，
 配置结构暂定 `version: 1`，事件覆盖和 API 可能变化；见
 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.0-alpha.2`（`alpha` tag）：
+已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.0-alpha.3`（`alpha` tag）：
 
 ```sh
 npm install @will2zhaoyc/dsh-hooks@alpha
@@ -27,7 +27,7 @@ npm install @will2zhaoyc/dsh-hooks@alpha
 
 ## 示例
 
-[`examples/toolchain`](../examples/toolchain) 是作者自己的 macOS
+[`examples/toolchain`](../examples/toolchain/guide.md) 是作者自己的 macOS
 Homebrew + mise + OrbStack 配置：PreToolUse 守卫、SessionStart 项目提示、
 BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后按自己的
 机器改包名列表即可。

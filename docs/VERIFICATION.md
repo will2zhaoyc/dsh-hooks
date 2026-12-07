@@ -1,7 +1,7 @@
 # Verification
 
 Date: 2026-12-07 (Asia/Shanghai)
-Version: `0.1.0-alpha.2`
+Version: `0.1.0-alpha.3`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link

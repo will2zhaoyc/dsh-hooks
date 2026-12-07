@@ -1,6 +1,6 @@
 # DSH hooks
 
-[English](README.md) | [简体中文](docs/README.zh.md)
+[English](README.md) | [简体中文](docs/zh.md)
 
 [![status](https://img.shields.io/badge/status-alpha-orange)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
@@ -17,13 +17,13 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.1.0-alpha.2**. Tested against DSH `0.2.2-rc.5`.
+Current version: **0.1.0-alpha.3**. Tested against DSH `0.2.2-rc.5`.
 This is an early alpha: the hook config schema is `version: 1`, but the plugin
 API and event coverage may change before `0.1.0`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-alpha.2` under the `alpha` tag:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-alpha.3` under the `alpha` tag:
 
 ```sh
 npm install @will2zhaoyc/dsh-hooks@alpha
@@ -40,7 +40,7 @@ place; if you move it, reinstall from the new path.
 
 ## Example
 
-[`examples/toolchain`](examples/toolchain) is the author's macOS
+[`examples/toolchain`](examples/toolchain/guide.md) is the author's macOS
 Homebrew + mise + OrbStack setup: a `PreToolUse` guard, a `SessionStart`
 project note, `BASH_ENV` mise activation, and an always-on policy section.
 Copy it to `~/.dsh/hooks/` and adapt the package lists to your machine.
@@ -164,7 +164,7 @@ toolchain example tests. CI runs the same command on Node 22 and 24.
 
 ## Versioning
 
-- `0.1.0-alpha.1` is the first public alpha: the core events work, but
+- `0.1.0-alpha.3` is the current public alpha: the core events work, but
   `PermissionRequest` and a real `Stop` end-to-end test are still open.
 - Pre-1.0 semver applies: breaking changes may land in a minor bump
   (`0.1.x` → `0.2.0`). The hook config carries its own `version` field so a

@@ -1,11 +1,21 @@
 # Changelog
 
+## [0.1.0-alpha.3] - 2026-12-07
+
+### Fixed
+
+- npm registry readme: the package tarball now contains only the root
+  `README.md`. The Chinese README is `docs/zh.md` and the example guide is
+  `examples/toolchain/guide.md`, so npm no longer sees multiple README-named
+  files and blank/incorrect package readmes.
+- `alpha` and `latest` dist-tags point to this release.
+
 ## [0.1.0-alpha.2] - 2026-12-07
 
 ### Fixed
 
 - npm package README now uses the English `README.md`; the Chinese README moved
-  to `docs/README.zh.md` so npm does not select it as the package readme.
+  out of the package root so npm does not select it as the package readme.
 - Documented the npm `alpha` install and the current `latest` tag behavior.
 
 ## [0.1.0-alpha.1] - 2026-12-07
