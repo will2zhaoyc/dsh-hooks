@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "enabled": true,
+  "systemPromptFile": "~/.dsh/hooks/toolchain-policy.md",
+  "env": {
+    "BASH_ENV": "~/.dsh/hooks/mise-bash-env.sh"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.dsh/hooks/session-start.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [],
+    "PreToolUse": [
+      {
+        "matcher": "bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.dsh/hooks/toolchain-guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [],
+    "Stop": [],
+    "SubagentStop": [],
+    "PreCompact": [],
+    "SessionEnd": [],
+    "Notification": []
+  }
+}

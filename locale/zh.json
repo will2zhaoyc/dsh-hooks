@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH 钩子",
+    "description": "DSH 原生 hooks 引擎，兼容 Claude Code 风格的 hooks 配置、匹配器、命令和决策。",
+    "detail": "docs/DETAIL.md"
+  }
+}

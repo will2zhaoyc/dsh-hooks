@@ -1,0 +1,57 @@
+{
+  "name": "@will2zhaoyc/dsh-hooks",
+  "version": "0.1.0-alpha.1",
+  "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, matchers, commands, and decisions.",
+  "type": "module",
+  "author": "will2zhaoyc",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/will2zhaoyc/dsh-hooks.git"
+  },
+  "homepage": "https://github.com/will2zhaoyc/dsh-hooks#readme",
+  "bugs": {
+    "url": "https://github.com/will2zhaoyc/dsh-hooks/issues"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "hooks",
+    "claude-code",
+    "cordis"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "scripts": {
+    "test": "node --test test/hooks.test.mjs examples/toolchain/test/toolchain.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "examples",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

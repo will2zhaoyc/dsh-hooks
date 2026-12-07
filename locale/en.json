@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH hooks",
+    "description": "A native hooks engine for DSH with Claude Code-compatible hook config, matchers, commands, and decisions.",
+    "detail": "docs/DETAIL.md"
+  }
+}
