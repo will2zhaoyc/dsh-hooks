@@ -6,17 +6,20 @@
 它读取 Claude Code 形状的 `hooks.json`，按事件/matcher 执行命令，把退出码和
 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
-当前版本：**0.1.0-alpha.3**，在 DSH `0.2.2-rc.5` 上测试。早期 alpha，
-配置结构暂定 `version: 1`，事件覆盖和 API 可能变化；见
+当前版本：**0.1.0-beta.1**，在 DSH `0.2.2-rc.5` 上测试。公开 beta：
+29 个自动化测试 + 7 条真实事件路径；见
+[TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.0-alpha.3`（`alpha` tag）：
+已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.0-beta.1`（`beta` tag）：
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@alpha
+npm install @will2zhaoyc/dsh-hooks@beta
 ```
+
+之前的 `alpha` tag 仍停在 `0.1.0-alpha.3`。
 
 也可以把仓库目录作为本地 bundle 安装：
 
@@ -73,7 +76,7 @@ BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后
 npm test
 ```
 
-无运行时依赖；CI 在 Node 22/24 上跑同一命令。
+29 个测试；无运行时依赖；CI 在 Node 22/24 上跑同一命令。
 
 ## 许可证
 

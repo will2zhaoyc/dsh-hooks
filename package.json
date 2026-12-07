@@ -1,6 +1,6 @@
 {
   "name": "@will2zhaoyc/dsh-hooks",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-beta.1",
   "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, matchers, commands, and decisions.",
   "type": "module",
   "author": "will2zhaoyc",
@@ -27,7 +27,7 @@
     "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "scripts": {
-    "test": "node --test test/hooks.test.mjs examples/toolchain/test/toolchain.test.mjs"
+    "test": "node --test test/hooks.test.mjs test/events.test.mjs examples/toolchain/test/toolchain.test.mjs"
   },
   "publishConfig": {
     "access": "public"

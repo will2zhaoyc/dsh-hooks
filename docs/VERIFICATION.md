@@ -1,7 +1,7 @@
 # Verification
 
 Date: 2026-12-07 (Asia/Shanghai)
-Version: `0.1.0-alpha.3`
+Version: `0.1.0-beta.1`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
@@ -12,10 +12,11 @@ Install: local bundle link
 npm test
 ```
 
-Result: 9 tests, 9 pass, 0 fail. Covers matcher semantics, hook flattening,
+Result: 29 tests, 29 pass, 0 fail. Covers matcher semantics, hook flattening,
 JSON/decision parsing, command-hook stdin/stdout, exit-code propagation,
-timeout killing, the toolchain example's classifier/guard, and the
-SessionStart project note.
+timeout killing, 20 event-handler cases, the toolchain example's
+classifier/guard, and the SessionStart project note. See
+[TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).
 
 ## Live checks
 
@@ -38,7 +39,13 @@ Temporary hooks were added, tested, then removed:
 |---|---|---|
 | `SessionStart` | temporary marker in a project with `.mise.toml` | marker injected into the first user message |
 | `UserPromptSubmit` | temporary `additionalContext` marker | fresh session saw `UPH_9c4e2a71` |
+| `PreToolUse` | `brew install --dry-run node` | denied with the mise correction |
 | `PostToolUse` | temporary `exit 2` hook on a bash command containing `POST_HOOK_TEST` | tool result replaced with `POST_HOOK_BLOCKED` |
+| `Stop` | first block then `stop_hook_active:true` | one steer, then the turn stopped; two log entries |
+| `SubagentStop` | direct child subagent | live payload had `session_id`, `parent_session_id`, `run_id`, `provider`, `local` |
+| `SessionEnd` | child session disposal | live payload had the child `session_id` |
+| `PreCompact` | unit test only | deterministic auto-compaction not used |
+| `Notification` | unit test only | needs an induced agent error |
 
 ## Capability gaps (current DSH seams)
 
@@ -47,7 +54,7 @@ Temporary hooks were added, tested, then removed:
   because their DSH events are emit-only or lack a pre-waterfall.
 - `PermissionRequest` is not wired separately in v1; use `PreToolUse` `ask`.
 - `Stop` is implemented via `agent/turn-stopping` + `agent.steer`, with a
-  two-attempt loop guard; it was not exercised by a live turn in this test.
+  two-attempt loop guard; live-tested with `stop_hook_active:false` → `true`.
 
 ## Notes
 

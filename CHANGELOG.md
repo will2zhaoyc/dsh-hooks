@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.0-beta.1] - 2026-12-07
+
+### Fixed
+
+- Config cache is path-aware: an invalid or missing `DSH_HOOKS_CONFIG` no longer
+  reuses a last-good config from a different path.
+- `SubagentStop` now reports the real `session_id` (`id`), `parent_session_id`,
+  `run_id`, `provider`, and `local` fields; the previous payload used
+  nonexistent `childSessionId`/`childId`/`cwd` fields.
+- `PreCompact` infers `manual` from `sourceCommandId` and reports
+  `compaction_id` / `source_command_id` instead of always `trigger: "auto"`.
+- `enabled: false` now disables the `env` and `systemPromptFile` extensions too,
+  not only the event hooks.
+- `agent/disposed` clears the Stop per-session state, avoiding a stale loop guard.
+
+### Tests
+
+- 29 automated tests: 6 hook-runner, 20 event-handler, 3 toolchain-example.
+- Live checks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+  `PostToolUse`, `Stop`, `SubagentStop`, and `SessionEnd`.
+- Added [docs/TEST-MATRIX.md](docs/TEST-MATRIX.md) and
+  [docs/ISSUES.md](docs/ISSUES.md).
+
 ## [0.1.0-alpha.3] - 2026-12-07
 
 ### Fixed

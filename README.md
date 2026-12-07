@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-alpha-orange)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-beta-yellow)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A native DeepSeek Harness hooks engine. It reads a Claude Code-shaped
@@ -17,17 +17,20 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.1.0-alpha.3**. Tested against DSH `0.2.2-rc.5`.
-This is an early alpha: the hook config schema is `version: 1`, but the plugin
-API and event coverage may change before `0.1.0`. See [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.1.0-beta.1**. Tested against DSH `0.2.2-rc.5`.
+This is a public beta: the hook config schema is `version: 1`; the engine is
+tested across 29 automated tests and 7 live event paths. See
+[TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-alpha.3` under the `alpha` tag:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0-beta.1` under the `beta` tag:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@alpha
+npm install @will2zhaoyc/dsh-hooks@beta
 ```
+
+The previous `alpha` tag remains on `0.1.0-alpha.3`.
 
 Or install this directory as a local bundle:
 
@@ -153,23 +156,35 @@ Disable or remove the bundle in **Plugins**. To keep the engine but skip all
 hooks, set `"enabled": false` in `~/.dsh/hooks.json`; the config is re-read on
 each event. To stop a specific hook, remove its entry or return `0` early.
 
+## Testing
+
+```sh
+npm test
+```
+
+29 tests: engine matching/decision parsing, command-hook execution and
+timeouts, 20 event-handler cases, and the toolchain example. Live checks cover
+`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`,
+`SubagentStop`, and `SessionEnd`. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and
+[ISSUES.md](docs/ISSUES.md).
+
 ## Development
 
 ```sh
 npm test
 ```
 
-The suite has no runtime dependencies. It runs the engine tests and the
-toolchain example tests. CI runs the same command on Node 22 and 24.
+The suite has no runtime dependencies. CI runs the same command on Node 22 and 24.
 
 ## Versioning
 
-- `0.1.0-alpha.3` is the current public alpha: the core events work, but
-  `PermissionRequest` and a real `Stop` end-to-end test are still open.
+- `0.1.0-beta.1` is the current public beta: core events, Stop steering and
+  live SubagentStop/SessionEnd payloads are tested. `PermissionRequest` and
+  observe-only event blocking remain open.
 - Pre-1.0 semver applies: breaking changes may land in a minor bump
   (`0.1.x` → `0.2.0`). The hook config carries its own `version` field so a
   future schema can migrate explicitly.
-- Planned path: `0.1.0-alpha.x` → `0.1.0-beta.1` → `0.1.0`.
+- Planned path: `0.1.0-beta.x` → `0.1.0`.
 
 ## License
 

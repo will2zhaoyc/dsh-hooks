@@ -9,7 +9,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 600_000
 const MAX_OUTPUT_BYTES = 256 * 1024
 
-let configCache = { key: '', config: null }
+let configCache = { path: '', key: '', config: null }
 
 /** Expand only a leading `~`; leave all other values untouched. */
 function expandHome(value) {
@@ -32,10 +32,10 @@ function loadConfig() {
     if (configCache.key === key) return configCache.config
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     if (!parsed || typeof parsed !== 'object') throw new TypeError('hooks config must be an object')
-    configCache = { key, config: parsed }
+    configCache = { path: file, key, config: parsed }
     return parsed
   } catch {
-    return configCache.config
+    return configCache.path === file ? configCache.config : null
   }
 }
 
@@ -225,7 +225,9 @@ function installSystemPrompt(ctx) {
     name: 'dsh-hooks:system-prompt',
     order: Number.isFinite(configuredOrder) ? configuredOrder : 995,
     text: () => {
-      const configured = loadConfig()?.systemPromptFile
+      const config = loadConfig()
+      if (!config || config.enabled === false) return ''
+      const configured = config.systemPromptFile
       if (typeof configured !== 'string' || !configured.trim()) return ''
       try {
         return readFileSync(expandHome(configured), 'utf8').trim()
@@ -242,8 +244,10 @@ export const inject = ['tools', 'systemPrompt']
 
 export function apply(ctx) {
   const initial = loadConfig()
-  ctx.effect(() => installEnv(initial))
-  ctx.effect(() => installSystemPrompt(ctx))
+  if (initial?.enabled !== false) {
+    ctx.effect(() => installEnv(initial))
+    ctx.effect(() => installSystemPrompt(ctx))
+  }
 
   // SessionStart — DSH's `agent/created` runs before the first turn.
   ctx.on('agent/created', async ({ agent, source }) => {
@@ -412,6 +416,9 @@ export function apply(ctx) {
 
   // Stop — a hook can force another step with a steering message.
   const stopBlocked = new Map()
+  ctx.on('agent/disposed', ({ agent }) => {
+    stopBlocked.delete(sessionIdOf(agent))
+  })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     const config = loadConfig()
     if (!config || config.enabled === false) return
@@ -454,10 +461,14 @@ export function apply(ctx) {
   ctx.on('subagent/end', (info) => {
     const config = loadConfig()
     if (!config || config.enabled === false) return
-    const cwd = typeof info?.cwd === 'string' ? info.cwd : process.cwd()
+    const cwd = process.cwd()
     const payload = {
       hook_event_name: 'SubagentStop',
-      session_id: info?.childSessionId ?? info?.childId,
+      session_id: info?.id,
+      parent_session_id: info?.parentSessionId,
+      run_id: info?.runId,
+      provider: info?.provider,
+      local: info?.local,
       cwd,
       stop_reason: info?.stopReason,
       last_assistant_message: Array.isArray(info?.lastAssistantMessage) ? info.lastAssistantMessage : undefined,
@@ -475,7 +486,9 @@ export function apply(ctx) {
       hook_event_name: 'PreCompact',
       session_id: session?.id ?? session?.header?.id,
       cwd,
-      trigger: 'auto',
+      trigger: event?.data?.sourceCommandId ? 'manual' : 'auto',
+      compaction_id: event?.data?.compactionId,
+      source_command_id: event?.data?.sourceCommandId,
     }
     void runHooks(config, 'PreCompact', '*', payload, cwd).catch((error) => warn(String(error)))
   })
