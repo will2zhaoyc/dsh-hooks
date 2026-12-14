@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-0.1.0-brightgreen)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.1.1-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A native DeepSeek Harness hooks engine. It reads a Claude Code-shaped
@@ -17,17 +17,17 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.1.0**. Tested against DSH `0.2.2-rc.5`.
-This is the first non-beta release: the hook config schema is `version: 1`; the
+Current version: **0.1.1**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; verified on
+`0.2.2-rc.5` and `0.3.0-rc.2`. The hook config schema is `version: 1`; the
 engine is tested across 29 automated tests and 7 live event paths. See
 [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.1.0` under `latest`:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.1.1` under `latest`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.1.0
+npm install @will2zhaoyc/dsh-hooks@0.1.1
 # or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -180,6 +180,8 @@ The suite has no runtime dependencies. CI runs the same command on Node 22 and 2
 
 ## Versioning
 
+- `0.1.1` widens `engines.dsh` to `>=0.2.2-rc.5 <0.4.0` for DSH `0.3.0-rc.2`,
+  keeping `0.2.x` support; no plugin code changes.
 - `0.1.0` is the first non-beta release: core events, Stop steering, live
   SubagentStop/SessionEnd payloads, and the fishhook Plugin Manager icon.
   `PermissionRequest` and observe-only event blocking remain open.

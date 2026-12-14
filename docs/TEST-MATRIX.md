@@ -1,6 +1,7 @@
 # Test matrix
 
-Version: `0.1.0`  
+Version: `0.1.1`  
+DSH compatibility: `0.2.2-rc.5`, `0.3.0-rc.2`  
 Engine tests: **29** (6 hook-runner, 20 event-handler, 3 example)  
 Live checks: 7 event paths (see below)
 
@@ -43,3 +44,4 @@ npm test
 | Hook timeout and non-blocking exit fail open | ✅ |
 | `agent/disposed` clears Stop state | ✅ |
 | POSIX shell (`/bin/bash`) | tested on macOS/Ubuntu; Windows not tested |
+| DSH `0.3.0-rc.2` guard / `BASH_ENV` / system prompt / AGENTS | ✅ |

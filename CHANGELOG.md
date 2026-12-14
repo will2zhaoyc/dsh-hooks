@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-12-14
+
+### Changed
+
+- Widened `engines.dsh` to `>=0.2.2-rc.5 <0.4.0`, adding DSH `0.3.0-rc.2`
+  support while retaining `0.2.x`. Verified guard, `BASH_ENV`, system-prompt
+  section, and `AGENTS.md` instructions on `0.3.0-rc.2`; no plugin code changes.
+
 ## [0.1.0] - 2026-12-07
 
 First non-beta release.

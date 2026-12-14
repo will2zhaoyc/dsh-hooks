@@ -1,10 +1,33 @@
 # Verification
 
-Date: 2026-12-07 (Asia/Shanghai)
-Version: `0.1.0`
+Date: 2026-12-14 (Asia/Shanghai)
+Version: `0.1.1`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
-Install: local bundle link
+Install: npm registry
+
+## DSH 0.3 compatibility
+
+Running DSH: `0.3.0-rc.2`. The profile had `0.1.0` installed; the plugin code is
+unchanged in `0.1.1`, which widens `engines.dsh` to `>=0.2.2-rc.5 <0.4.0`.
+
+| Check | Result |
+|---|---|
+| `list_plugins` row | `enabled: true`, `fiberPhase: active` |
+| `PreToolUse` guard | `brew install --dry-run node` denied with the mise correction |
+| `BASH_ENV` | `~/.dsh/hooks/mise-bash-env.sh`; project `.mise.toml` selected Node `22.23.1` |
+| Fresh-session system prompt section | `Marker: DSH-HOOKS-2026-12` |
+| Fresh-session workspace instructions | `Policy ID: DSH-TOOLCHAIN-2026-12` |
+
+Relevant upgrade guide: `v0.2.2-rc.5/system-prompt-integrations`. The plugin is
+a section provider, not a system-message consumer, and the fresh-session check
+passed, so no migration is required. Checked current DSH 0.3 signatures for
+`agent/created`, `agent/pre-step`, `agent/turn-stopping`, `agent/disposed`,
+`agent/error`, `subagent/end`, `session/event`, `session/disposed`, and
+`PromptSection`; all remain compatible.
+
+The live checks below were recorded on DSH `0.2.2-rc.5`; the automated suite is
+unchanged.
 
 ## Unit tests
 
