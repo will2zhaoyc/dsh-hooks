@@ -1,6 +1,6 @@
 # Test matrix
 
-Version: `0.2.0`
+Version: `0.2.1`
 
 DSH compatibility: `0.3.0-rc.3`
 

@@ -8,7 +8,7 @@
 `ctx.shell` 执行命令，把退出码和 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文
 注入。
 
-当前版本：**0.2.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.2.0 已在
+当前版本：**0.2.1**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.2.0 已在
 `0.3.0-rc.3` 上验证。29 个自动化测试（7 hook-runner、19 event-handler、3 example）
 与 7 条真实事件路径（0.1.1 记录）；见
 [TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
@@ -16,10 +16,10 @@
 
 ## 安装
 
-已发布到 npm：`@will2zhaoyc/dsh-hooks@0.2.0`（`latest`）：
+已发布到 npm：`@will2zhaoyc/dsh-hooks@0.2.1`（`latest`）：
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.2.0
+npm install @will2zhaoyc/dsh-hooks@0.2.1
 # 或：npm install @will2zhaoyc/dsh-hooks@latest
 ```
 

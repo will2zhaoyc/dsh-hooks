@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1] - 2026-12-16
+
+### Fixed
+
+- Correct the npm README and package metadata, which were captured before the
+  `0.2.0` documentation was finalized. Runtime code is unchanged from `0.2.0`.
+
 ## [0.2.0] - 2026-12-16
 
 ### Breaking

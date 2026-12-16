@@ -1,6 +1,6 @@
 # Test findings and fixes
 
-Version: `0.2.0`
+Version: `0.2.1`
 
 ## Fixed in 0.1.x (historical)
 

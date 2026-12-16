@@ -19,17 +19,17 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.2.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; 0.2.0 is
+Current version: **0.2.1**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; 0.2.0 is
 verified on `0.3.0-rc.3`. The engine has 29 automated tests (7 hook-runner, 19
 event-handler, 3 toolchain example); 0.1.1 also recorded 7 live event paths.
 See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.2.0` under `latest`:
+Published to npm as `@will2zhaoyc/dsh-hooks@0.2.1` under `latest`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.2.0
+npm install @will2zhaoyc/dsh-hooks@0.2.1
 # or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -202,6 +202,9 @@ CI runs both commands on Node 22 and 24.
 
 ## Versioning
 
+- `0.2.1` is a docs-only release correcting the npm README that was captured
+  before the 0.2.0 documentation was finalized. Runtime code is unchanged from
+  `0.2.0`.
 - `0.2.0` moves configuration to the DSH plugin Config and hook execution to
   the injected `ctx.shell`; this is a breaking config migration. See
   [docs/DETAIL.md](docs/DETAIL.md).
