@@ -10,4 +10,4 @@ Before installing, check `mise ls <tool>` or `brew list <formula>`.
 - Never use `sudo`; never run global npm/pnpm/bun/yarn installs; never pip into system Python; never install Docker Desktop, Colima, or Podman.
 - Shell calls run `bash -c` in a fresh shell: use the `workdir` parameter, not `cd` chains (the engine's `BASH_ENV` activation sees the startup directory). The engine activates mise automatically when a project has `.mise.toml`, `mise.toml`, or `.tool-versions`; `mise exec -- <cmd>` is the explicit fallback.
 
-The native `dsh-hooks` engine runs `~/.dsh/hooks/toolchain-guard.mjs` on PreToolUse. If a command is denied, follow the correction; do not bypass it. Detailed policy: `~/.dsh/AGENTS.md`.
+The `dsh-hooks` Host plugin runs `~/.dsh/hooks/toolchain-guard.mjs` on PreToolUse. If a command is denied, follow the correction; do not bypass it. Detailed policy: `~/.dsh/AGENTS.md`.

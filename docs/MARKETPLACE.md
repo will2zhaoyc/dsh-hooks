@@ -43,7 +43,7 @@ notification/automation plugin configured in `cordis.patch.yml`. It observes
 events such as `turn/end` and `tool/call` and cannot block the agent.
 
 This plugin is decision-oriented: Claude Code-shaped `PreToolUse` /
-`PostToolUse` / `Stop` / `UserPromptSubmit` hooks in `~/.dsh/hooks.json` that can
+`PostToolUse` / `Stop` / `UserPromptSubmit` hooks in its DSH plugin Config that can
 deny, ask, block, steer, or inject context. The shared name is historical; the
 functions are complementary, not duplicate.
 

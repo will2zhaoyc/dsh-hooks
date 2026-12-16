@@ -1,12 +1,62 @@
 # Verification
 
-Date: 2026-12-14 (Asia/Shanghai)
-Version: `0.1.1`
+Date: 2026-12-16 (Asia/Shanghai)
+Version: `0.2.0`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
-Install: npm registry
+Install: local bundle link
 
-## DSH 0.3 compatibility
+## 0.2.0 原生配置与 shell
+
+Running DSH: `0.3.0-rc.3`. During verification the plugin was installed from this
+checkout as a local bundle link. The profile's
+`~/.dsh/profiles/desktop/cordis.patch.yml` carries the plugin's DSH Config on
+the `dsh-hooks` line (`enabled`, `hooks`, `env`, `systemPrompt`,
+`systemPromptOrder: 995`) instead of an external JSON file.
+
+| Check | Result |
+|---|---|
+| DSH plugin Config schema | visible with `enabled`, `hooks`, `env`, `systemPrompt`, and `systemPromptOrder` |
+| Profile patch Config | `dsh-hooks` line in `cordis.patch.yml` provides `hooks`, `env`, inline `systemPrompt`, `systemPromptOrder: 995`, `enabled: true` |
+| `PreToolUse` guard | `brew install --dry-run node` denied with the mise correction; executed through injected `ctx.shell` |
+| `BASH_ENV` | `~/.dsh/hooks/mise-bash-env.sh`; project `.mise.toml` selected Node `22.23.1` |
+| Fresh-session system prompt section | `Marker: DSH-HOOKS-2026-12` |
+| Fresh-session workspace instructions | `Policy ID: DSH-TOOLCHAIN-2026-12` |
+
+Hook commands run through the injected `ctx.shell` service with JSON stdin and
+`DSH_HOOKS=1`; they inherit the Host executor's policy. The unit suite exercises
+the same route with the fake shell in `test/shell.mjs`.
+
+## Unit tests
+
+```sh
+npm ci
+npm test
+```
+
+Result: 29 tests, 29 pass, 0 fail: 7 hook-runner, 19 event-handler, and 3
+toolchain-example tests. Coverage includes matchers, hook flattening,
+JSON/decision parsing, command-hook stdin/stdout, exit codes, timeout killing,
+routing through the injected shell service, native Config defaults/schema,
+`env`/`systemPrompt`, and disposal cleanup. See
+[TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).
+
+## Capability gaps (current DSH seams)
+
+- `PreToolUse` cannot rewrite `tool_input`; DSH logs arguments before policy.
+- `SubagentStop`, `PreCompact`, `SessionEnd`, and `Notification` are observer-only
+  because their DSH events are emit-only or lack a pre-waterfall.
+- `PermissionRequest` is not wired separately in v1; use `PreToolUse` `ask`.
+- `Stop` is implemented via `agent/turn-stopping` + `agent.steer`, with a
+  two-attempt loop guard; live-tested with `stop_hook_active:false` → `true`.
+
+## Historical: 0.1.1 (2026-12-14)
+
+The sections below describe the prior file-config release and are kept for the
+record. Its live checks were recorded on DSH `0.2.2-rc.5`; the compatibility
+check was run on `0.3.0-rc.2`.
+
+### DSH 0.3 compatibility
 
 Running DSH: `0.3.0-rc.2`. The profile had `0.1.0` installed; the plugin code is
 unchanged in `0.1.1`, which widens `engines.dsh` to `>=0.2.2-rc.5 <0.4.0`.
@@ -26,22 +76,7 @@ passed, so no migration is required. Checked current DSH 0.3 signatures for
 `agent/error`, `subagent/end`, `session/event`, `session/disposed`, and
 `PromptSection`; all remain compatible.
 
-The live checks below were recorded on DSH `0.2.2-rc.5`; the automated suite is
-unchanged.
-
-## Unit tests
-
-```sh
-npm test
-```
-
-Result: 29 tests, 29 pass, 0 fail. Covers matcher semantics, hook flattening,
-JSON/decision parsing, command-hook stdin/stdout, exit-code propagation,
-timeout killing, 20 event-handler cases, the toolchain example's
-classifier/guard, and the SessionStart project note. See
-[TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).
-
-## Live checks
+### Live checks
 
 | Check | Observed |
 |---|---|
@@ -54,7 +89,7 @@ classifier/guard, and the SessionStart project note. See
 | System prompt section | `Marker: DSH-HOOKS-2026-12` |
 | Workspace instructions | `Policy ID: DSH-TOOLCHAIN-2026-12` |
 
-## Hook event checks
+### Hook event checks
 
 Temporary hooks were added, tested, then removed:
 
@@ -70,20 +105,14 @@ Temporary hooks were added, tested, then removed:
 | `PreCompact` | unit test only | deterministic auto-compaction not used |
 | `Notification` | unit test only | needs an induced agent error |
 
-## Capability gaps (current DSH seams)
-
-- `PreToolUse` cannot rewrite `tool_input`; DSH logs arguments before policy.
-- `SubagentStop`, `PreCompact`, `SessionEnd`, and `Notification` are observer-only
-  because their DSH events are emit-only or lack a pre-waterfall.
-- `PermissionRequest` is not wired separately in v1; use `PreToolUse` `ask`.
-- `Stop` is implemented via `agent/turn-stopping` + `agent.steer`, with a
-  two-attempt loop guard; live-tested with `stop_hook_active:false` → `true`.
-
 ## Notes
 
 - The original prototype bundle was removed from the profile. Its policy and
   rule engine now live in `~/.dsh/hooks/` and `examples/toolchain/`.
-- `hooks` arrays are re-read on every event; `systemPromptFile` is re-read at
-  each assembly; `env` is sampled at plugin activation.
-- Hook scripts run with Host authority. Treat `~/.dsh/hooks.json` and its
-  scripts as trusted code.
+- Configuration comes from the DSH plugin Config on the `dsh-hooks` line in the
+  profile's `cordis.patch.yml`: `hooks`, `env`, `systemPrompt`,
+  `systemPromptOrder`, and `enabled`. DSH loads the Config with the plugin; the
+  engine does not re-read it per event.
+- Hook commands run with Host authority through the injected `ctx.shell` and
+  inherit the executor's policy. Treat the commands in the plugin Config and the
+  scripts under `~/.dsh/hooks/` as trusted code.

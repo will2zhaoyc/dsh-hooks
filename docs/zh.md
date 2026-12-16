@@ -2,27 +2,28 @@
 
 [English](../README.md) | 中文
 
-一个适配 DeepSeek Harness 的原生 hooks 引擎，**不是** Claude Code 桥接器。
-它读取 Claude Code 形状的 `hooks.json`，按事件/matcher 执行命令，把退出码和
-JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
+面向 DeepSeek Harness（DSH）的 Host 插件：在 DSH 的事件与服务上实现 Claude Code
+形状的 hooks，**不是** DSH 内置 hooks，也**不是** Claude Code 桥接器。hooks 配置在
+`dsh-hooks` 插件行的 DSH Config（Cordis Config）中，按事件/matcher 通过注入的
+`ctx.shell` 执行命令，把退出码和 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文
+注入。
 
-当前版本：**0.1.1**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，已在
-`0.2.2-rc.5` 和 `0.3.0-rc.2` 上验证。29 个自动化测试 + 7 条真实事件路径；见
+当前版本：**0.2.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.2.0 已在
+`0.3.0-rc.3` 上验证。29 个自动化测试（7 hook-runner、19 event-handler、3 example）
+与 7 条真实事件路径（0.1.1 记录）；见
 [TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-已发布到 npm：`@will2zhaoyc/dsh-hooks@0.1.1`（`latest`）：
+已发布到 npm：`@will2zhaoyc/dsh-hooks@0.2.0`（`latest`）：
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.1.1
+npm install @will2zhaoyc/dsh-hooks@0.2.0
 # 或：npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
-之前的 `beta` tag 仍在 `0.1.0-beta.1`；`alpha` 仍在 `0.1.0-alpha.3`。
-
-也可以把仓库目录作为本地 bundle 安装：
+也可以把仓库目录作为本地 bundle 安装（link）：
 
 - **Plugins** > **Add plugin**，选择仓库目录；或
 - 在支持 `plugin_manager` 的 agent 里，用 `install_bundle` 指向该目录。
@@ -33,7 +34,8 @@ npm install @will2zhaoyc/dsh-hooks@0.1.1
 
 [`examples/toolchain`](../examples/toolchain/guide.md) 是作者自己的 macOS
 Homebrew + mise + OrbStack 配置：PreToolUse 守卫、SessionStart 项目提示、
-BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后按自己的
+BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/hooks/`，再把
+`config.patch.yml` 的 `dsh-hooks` 条目并入 profile 的 `cordis.patch.yml`，按自己的
 机器改包名列表即可。
 
 ## 能力
@@ -53,31 +55,71 @@ BASH_ENV 自动激活 mise，以及常驻 policy。复制到 `~/.dsh/hooks/` 后
 
 ## 配置
 
-默认 `~/.dsh/hooks.json`，可用 `DSH_HOOKS_CONFIG` 覆盖。完整字段和事件映射见
-[README.md](../README.md)；最小示例：
+在 profile 的 `cordis.patch.yml` 中，为 `dsh-hooks` 插件行设置 `config`：
 
-```json
-{
-  "PreToolUse": [
-    {
-      "matcher": "bash",
-      "hooks": [
-        { "type": "command", "command": "node \"$HOME/.dsh/hooks/guard.mjs\"", "timeout": 10 }
-      ]
-    }
-  ]
-}
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `true` | `false` 时跳过 hooks、`env` 和 `systemPrompt` |
+| `hooks` | object | `{}` | 按事件名分组的 Claude Code 形状 hooks |
+| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入，插件销毁时恢复 |
+| `systemPrompt` | string | `''` | 内联的常驻系统提示词；空字符串不添加 section |
+| `systemPromptOrder` | number | `995` | system prompt section 的顺序 |
+
+示例：
+
+```yaml
+- id: dsh-hooks
+  name: '@will2zhaoyc/dsh-hooks'
+  config:
+    enabled: true
+    hooks:
+      SessionStart:
+        - matcher: '*'
+          hooks:
+            - type: command
+              command: node "$HOME/.dsh/hooks/session-start.mjs"
+              timeout: 10
+      PreToolUse:
+        - matcher: bash
+          hooks:
+            - type: command
+              command: node "$HOME/.dsh/hooks/toolchain-guard.mjs"
+              timeout: 10
+    env:
+      BASH_ENV: ~/.dsh/hooks/mise-bash-env.sh
+    systemPrompt: |-
+      ## Toolchain policy (macOS)
+      Follow the policy in ~/.dsh/AGENTS.md.
+    systemPromptOrder: 995
 ```
 
-`hooks` 每个事件重读；`systemPromptFile` 每次组装重读；`env` 在插件激活时采样。
+- `matcher` 是正则或 `*`；`PreToolUse`/`PostToolUse` 匹配工具名，`SessionStart`
+  匹配来源。
+- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒。
+- 命令通过注入的 `ctx.shell` 执行，cwd 是会话目录，stdin 是 JSON 事件，并带
+  `DSH_HOOKS=1`；shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
+- 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误。
+- `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
+  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env` 和提示词。
+- 配置由 DSH 随插件加载，不再读取单独的外部文件，也不在每个事件重读。
+
+完整字段和事件映射见 [README.md](../README.md)。
+
+## 版本历史
+
+0.2.0 是破坏性配置迁移：配置从外部 JSON 文件改为 DSH 插件行 `config`，命令改由
+`ctx.shell` 执行；迁移步骤见 [DETAIL.md](DETAIL.md) 和
+[CHANGELOG.md](../CHANGELOG.md)。
 
 ## 开发
 
 ```sh
+npm ci
 npm test
 ```
 
-29 个测试；无运行时依赖；CI 在 Node 22/24 上跑同一命令。
+29 个测试（7 hook-runner、19 event-handler、3 example）；命令 hook 的测试使用
+`test/shell.mjs` 的 fake shell；CI 在 Node 22/24 上跑同一套命令。
 
 ## 许可证
 

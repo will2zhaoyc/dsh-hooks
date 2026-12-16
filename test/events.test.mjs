@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { apply } from '../index.js'
+import { apply, Config } from '../index.js'
+import { createTestShell } from './shell.mjs'
 
 const DENY = 'process.stderr.write("DENY_REASON\\n"); process.exit(2)'
-const ALLOW = 'process.exit(0)'
 
 function writeScript(dir, name, body) {
   const file = join(dir, name)
@@ -53,11 +53,8 @@ process.exit(2)`
 function createHarness(configOrFactory) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-events-'))
   const config = typeof configOrFactory === 'function' ? configOrFactory(dir) : configOrFactory
-  const configPath = join(dir, 'hooks.json')
-  writeFileSync(configPath, typeof config === 'string' ? config : JSON.stringify(config))
-
-  const previousConfig = process.env.DSH_HOOKS_CONFIG
-  process.env.DSH_HOOKS_CONFIG = configPath
+  const validatedConfig = Config(config ?? {})
+  const shell = createTestShell()
 
   const handlers = new Map()
   const effects = []
@@ -72,6 +69,7 @@ function createHarness(configOrFactory) {
       handlers.set(name, fn)
       return () => handlers.delete(name)
     },
+    shell,
     systemPrompt: {
       section(section) {
         promptSection = section
@@ -82,26 +80,22 @@ function createHarness(configOrFactory) {
     },
   }
 
-  apply(ctx)
+  apply(ctx, validatedConfig)
 
   return {
     dir,
     handlers,
+    shell,
     promptSection: () => promptSection,
     invoke(name, ...args) {
       const handler = handlers.get(name)
       if (!handler) throw new Error(`missing handler: ${name}`)
       return handler(...args)
     },
-    writeConfig(next) {
-      writeFileSync(configPath, typeof next === 'string' ? next : JSON.stringify(next))
-    },
     dispose() {
       for (const cleanup of effects.reverse()) {
         if (typeof cleanup === 'function') cleanup()
       }
-      if (previousConfig === undefined) delete process.env.DSH_HOOKS_CONFIG
-      else process.env.DSH_HOOKS_CONFIG = previousConfig
       rmSync(dir, { recursive: true, force: true })
     },
   }
@@ -581,48 +575,6 @@ test('SubagentStop, PreCompact, SessionEnd, and Notification are observed', asyn
   assert.equal(byEvent.Notification.message, 'boom')
 })
 
-test('config is re-read on each event', async (t) => {
-  const h = createHarness((dir) => ({
-    hooks: {
-      PreToolUse: [
-        {
-          matcher: 'bash',
-          hooks: [{ type: 'command', command: writeScript(dir, 'deny.mjs', DENY) }],
-        },
-      ],
-    },
-  }))
-  t.after(() => h.dispose())
-
-  const { agent } = makeAgent(h.dir)
-  const denied = await h.invoke(
-    'tools/pre-execute',
-    makeExec('bash', { command: 'x' }, agent),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(denied.kind, 'deny')
-
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  const allow = writeScript(h.dir, 'allow.mjs', ALLOW)
-  h.writeConfig({
-    hooks: {
-      PreToolUse: [
-        {
-          matcher: 'bash',
-          hooks: [{ type: 'command', command: allow }],
-        },
-      ],
-    },
-  })
-
-  const allowed = await h.invoke(
-    'tools/pre-execute',
-    makeExec('bash', { command: 'x' }, agent),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(allowed.kind, 'allow')
-})
-
 test('env is installed and restored, and enabled:false disables extensions', async (t) => {
   const previous = process.env.DSH_HOOKS_TEST_ENV
   delete process.env.DSH_HOOKS_TEST_ENV
@@ -633,7 +585,7 @@ test('env is installed and restored, and enabled:false disables extensions', asy
 
   const h = createHarness({
     env: { DSH_HOOKS_TEST_ENV: 'v1' },
-    systemPromptFile: 'unused.md',
+    systemPrompt: 'unused',
   })
   assert.equal(process.env.DSH_HOOKS_TEST_ENV, 'v1')
   assert.equal(h.promptSection().order, 995)
@@ -643,80 +595,30 @@ test('env is installed and restored, and enabled:false disables extensions', asy
   const disabled = createHarness({
     enabled: false,
     env: { DSH_HOOKS_TEST_ENV: 'v2' },
-    systemPromptFile: 'unused.md',
+    systemPrompt: 'unused',
   })
   t.after(() => disabled.dispose())
   assert.equal(process.env.DSH_HOOKS_TEST_ENV, undefined)
   assert.equal(disabled.promptSection(), undefined)
 })
 
-test('systemPromptFile is re-read at assembly', async (t) => {
-  const policy = join(mkdtempSync(join(tmpdir(), 'dsh-hooks-policy-')), 'policy.md')
-  writeFileSync(policy, 'POLICY_V1')
-  const h = createHarness({ systemPromptFile: policy, systemPromptOrder: 1000 })
-  t.after(() => {
-    h.dispose()
-    rmSync(join(policy, '..'), { recursive: true, force: true })
-  })
+test('systemPrompt from Config is exposed with the configured order', async (t) => {
+  const h = createHarness({ systemPrompt: 'POLICY_V1', systemPromptOrder: 1000 })
+  t.after(() => h.dispose())
 
   assert.equal(h.promptSection().order, 1000)
   assert.equal(h.promptSection().text(), 'POLICY_V1')
-  writeFileSync(policy, 'POLICY_V2')
-  assert.equal(h.promptSection().text(), 'POLICY_V2')
 })
 
-test('invalid config fails open and does not leak a previous config', async (t) => {
-  const h = createHarness('{not json')
-  t.after(() => h.dispose())
-
-  const { agent } = makeAgent(h.dir)
-  const result = await h.invoke(
-    'tools/pre-execute',
-    makeExec('bash', { command: 'x' }, agent),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(result.kind, 'allow')
+test('Config schema provides native defaults', () => {
+  const config = Config({})
+  assert.equal(config.enabled, true)
+  assert.deepEqual(config.hooks, {})
+  assert.deepEqual(config.env, {})
+  assert.equal(config.systemPrompt, '')
+  assert.equal(config.systemPromptOrder, 995)
 })
 
-test('missing config file fails open', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-missing-'))
-  const previous = process.env.DSH_HOOKS_CONFIG
-  process.env.DSH_HOOKS_CONFIG = join(dir, 'missing.json')
-  const handlers = new Map()
-  const effects = []
-  let promptSection
-  const ctx = {
-    effect(fn) {
-      const cleanup = fn()
-      effects.push(cleanup)
-      return cleanup
-    },
-    on(name, fn) {
-      handlers.set(name, fn)
-      return () => handlers.delete(name)
-    },
-    systemPrompt: {
-      section(section) {
-        promptSection = section
-        return () => {
-          promptSection = undefined
-        }
-      },
-    },
-  }
-  apply(ctx)
-  t.after(() => {
-    for (const cleanup of effects.reverse()) if (typeof cleanup === 'function') cleanup()
-    if (previous === undefined) delete process.env.DSH_HOOKS_CONFIG
-    else process.env.DSH_HOOKS_CONFIG = previous
-    rmSync(dir, { recursive: true, force: true })
-  })
-
-  const { agent } = makeAgent(dir)
-  const result = await handlers.get('tools/pre-execute')(
-    makeExec('bash', { command: 'x' }, agent),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(result.kind, 'allow')
-  assert.equal(promptSection.text(), '')
+test('Config schema rejects malformed hook maps', () => {
+  assert.throws(() => Config({ hooks: { PreToolUse: 'not-an-array' } }))
 })

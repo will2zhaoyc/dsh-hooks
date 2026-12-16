@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH hooks",
-    "description": "A native hooks engine for DSH with Claude Code-compatible hook config, matchers, commands, and decisions.",
+    "description": "A DeepSeek Harness Host plugin with Claude Code-compatible hooks, configured in the plugin's DSH Config.",
     "detail": "docs/DETAIL.md"
   }
 }

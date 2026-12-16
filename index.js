@@ -1,15 +1,19 @@
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import Schema from '@deepseek-ai/schemastery'
 
-const DEFAULT_CONFIG = '~/.dsh/hooks.json'
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 600_000
 const MAX_OUTPUT_BYTES = 256 * 1024
 
-let configCache = { path: '', key: '', config: null }
+export const Config = Schema.object({
+  enabled: Schema.boolean().default(true),
+  hooks: Schema.dict(Schema.array(Schema.any())).default({}),
+  env: Schema.dict(Schema.string()).default({}),
+  systemPrompt: Schema.string().default(''),
+  systemPromptOrder: Schema.number().default(995),
+})
 
 /** Expand only a leading `~`; leave all other values untouched. */
 function expandHome(value) {
@@ -17,26 +21,6 @@ function expandHome(value) {
   if (value === '~') return homedir()
   if (value.startsWith('~/')) return resolve(homedir(), value.slice(2))
   return value
-}
-
-function configPath() {
-  return expandHome(process.env.DSH_HOOKS_CONFIG || DEFAULT_CONFIG)
-}
-
-/** Read the user's hooks.json, cached by mtime/size so edits apply on the next event. */
-function loadConfig() {
-  const file = configPath()
-  try {
-    const stat = statSync(file)
-    const key = `${file}:${stat.mtimeMs}:${stat.size}`
-    if (configCache.key === key) return configCache.config
-    const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    if (!parsed || typeof parsed !== 'object') throw new TypeError('hooks config must be an object')
-    configCache = { path: file, key, config: parsed }
-    return parsed
-  } catch {
-    return configCache.path === file ? configCache.config : null
-  }
 }
 
 /** Match a Claude-Code-style matcher (regex string, `*`, or empty) against a value. */
@@ -99,69 +83,35 @@ function safeCwd(cwd) {
   return isAbsolute(cwd) ? cwd : resolve(process.cwd(), cwd)
 }
 
-/** Run one command hook with JSON on stdin and bounded output. */
-export function runHook(hook, payload, cwd) {
-  return new Promise(resolvePromise => {
-    const timeoutMs = hookTimeoutMs(hook)
-    let child
-    try {
-      child = spawn(hook.command, {
-        shell: '/bin/bash',
-        cwd: safeCwd(cwd),
-        env: { ...process.env, DSH_HOOKS: '1' },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-    } catch (error) {
-      resolvePromise({ code: null, stdout: '', stderr: String(error), timedOut: false })
-      return
+/** Run one command hook through DSH's shell seam with JSON on stdin. */
+export async function runHook(hook, payload, cwd, shell) {
+  const request = {
+    command: hook.command,
+    workdir: safeCwd(cwd),
+    timeoutMs: hookTimeoutMs(hook),
+    onExpiry: 'kill',
+    stdoutMaxBytes: MAX_OUTPUT_BYTES,
+    stdin: JSON.stringify(payload ?? {}),
+    env: { DSH_HOOKS: '1' },
+  }
+  try {
+    const spec = shell.resolve(request)
+    const result = await (await shell.execute(spec)).result()
+    return {
+      code: result.exitCode,
+      stdout: result.stdout?.text ?? '',
+      stderr: result.stderr?.text ?? '',
+      timedOut: result.timedOut === true,
     }
-
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGKILL')
-    }, timeoutMs)
-
-    const finish = (code) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise({ code, stdout, stderr, timedOut })
-    }
-
-    child.stdout.on('data', (chunk) => {
-      if (stdout.length < MAX_OUTPUT_BYTES) stdout += chunk.toString('utf8')
-    })
-    child.stderr.on('data', (chunk) => {
-      if (stderr.length < MAX_OUTPUT_BYTES) stderr += chunk.toString('utf8')
-    })
-    child.on('error', (error) => {
-      stderr += String(error)
-      finish(null)
-    })
-    child.on('close', (code) => finish(code))
-    child.stdin.on('error', () => {
-      // A hook that exits without reading stdin can close the pipe first.
-    })
-    try {
-      child.stdin.end(JSON.stringify(payload ?? {}))
-    } catch {
-      try {
-        child.stdin.end('{}')
-      } catch {
-        // The child may have exited already; close/error settles the promise.
-      }
-    }
-  })
+  } catch (error) {
+    return { code: null, stdout: '', stderr: String(error), timedOut: false }
+  }
 }
 
-async function runHooks(config, event, matchValue, payload, cwd) {
+async function runHooks(config, event, matchValue, payload, cwd, shell) {
   const results = []
   for (const hook of hookCommandsFor(config, event, matchValue)) {
-    results.push(await runHook(hook, payload, cwd))
+    results.push(await runHook(hook, payload, cwd, shell))
   }
   return results
 }
@@ -219,40 +169,32 @@ function installEnv(config) {
   }
 }
 
-function installSystemPrompt(ctx) {
-  const configuredOrder = Number(loadConfig()?.systemPromptOrder)
+function installSystemPrompt(ctx, config) {
+  const configuredOrder = Number(config?.systemPromptOrder)
   return ctx.systemPrompt.section({
     name: 'dsh-hooks:system-prompt',
     order: Number.isFinite(configuredOrder) ? configuredOrder : 995,
     text: () => {
-      const config = loadConfig()
-      if (!config || config.enabled === false) return ''
-      const configured = config.systemPromptFile
-      if (typeof configured !== 'string' || !configured.trim()) return ''
-      try {
-        return readFileSync(expandHome(configured), 'utf8').trim()
-      } catch {
-        return ''
-      }
+      if (config?.enabled === false) return ''
+      return typeof config?.systemPrompt === 'string' ? config.systemPrompt.trim() : ''
     },
     interpolate: false,
   })
 }
 
 export const name = 'dsh-hooks'
-export const inject = ['tools', 'systemPrompt']
+export const inject = ['tools', 'systemPrompt', 'shell']
 
-export function apply(ctx) {
-  const initial = loadConfig()
-  if (initial?.enabled !== false) {
-    ctx.effect(() => installEnv(initial))
-    ctx.effect(() => installSystemPrompt(ctx))
+export function apply(ctx, config = {}) {
+  const shell = ctx.shell
+  if (config?.enabled !== false) {
+    ctx.effect(() => installEnv(config))
+    ctx.effect(() => installSystemPrompt(ctx, config))
   }
 
   // SessionStart — DSH's `agent/created` runs before the first turn.
   ctx.on('agent/created', async ({ agent, source }) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const cwd = cwdOf(agent)
     const payload = {
       hook_event_name: 'SessionStart',
@@ -261,7 +203,7 @@ export function apply(ctx) {
       source,
       dsh_profile: process.env.DSH_PROFILE,
     }
-    const results = await runHooks(config, 'SessionStart', source, payload, cwd)
+    const results = await runHooks(config, 'SessionStart', source, payload, cwd, shell)
     for (const result of results) {
       if (result.timedOut) {
         warn(`SessionStart hook timed out: ${result.stderr}`)
@@ -278,8 +220,7 @@ export function apply(ctx) {
 
   // UserPromptSubmit — run only for real user messages, not hook-injected context.
   ctx.on('agent/pre-step', async (payload, next) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return next()
+    if (config?.enabled === false) return next()
 
     const userMessages = payload.messages.filter(
       (message) => message?.source?.kind === 'user' && message.source.dshHooks !== true,
@@ -297,7 +238,7 @@ export function apply(ctx) {
       step: payload.step,
     }
     const contexts = []
-    for (const result of await runHooks(config, 'UserPromptSubmit', '*', hookPayload, cwd)) {
+    for (const result of await runHooks(config, 'UserPromptSubmit', '*', hookPayload, cwd, shell)) {
       if (result.timedOut) {
         warn('UserPromptSubmit hook timed out')
         continue
@@ -322,8 +263,7 @@ export function apply(ctx) {
 
   // PreToolUse — deny/ask before dispatch.
   ctx.on('tools/pre-execute', async (exec, next) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return next()
+    if (config?.enabled === false) return next()
     const cwd = execCwd(exec)
     const hookPayload = {
       hook_event_name: 'PreToolUse',
@@ -334,7 +274,7 @@ export function apply(ctx) {
       tool_use_id: exec.callId,
     }
 
-    for (const result of await runHooks(config, 'PreToolUse', exec.name, hookPayload, cwd)) {
+    for (const result of await runHooks(config, 'PreToolUse', exec.name, hookPayload, cwd, shell)) {
       if (result.timedOut) {
         warn(`PreToolUse hook timed out for ${exec.name}`)
         continue
@@ -370,8 +310,7 @@ export function apply(ctx) {
 
   // PostToolUse — block the result or attach corrective context.
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return next()
+    if (config?.enabled === false) return next()
     const cwd = execCwd(exec)
     const hookPayload = {
       hook_event_name: 'PostToolUse',
@@ -390,7 +329,7 @@ export function apply(ctx) {
 
     let blocked = null
     const contexts = []
-    for (const hookResult of await runHooks(config, 'PostToolUse', exec.name, hookPayload, cwd)) {
+    for (const hookResult of await runHooks(config, 'PostToolUse', exec.name, hookPayload, cwd, shell)) {
       if (hookResult.timedOut) {
         warn(`PostToolUse hook timed out for ${exec.name}`)
         continue
@@ -420,8 +359,7 @@ export function apply(ctx) {
     stopBlocked.delete(sessionIdOf(agent))
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const sessionId = sessionIdOf(agent)
     const active = stopBlocked.get(sessionId) === turn
     const cwd = cwdOf(agent)
@@ -433,7 +371,7 @@ export function apply(ctx) {
       stop_hook_active: active,
     }
 
-    for (const result of await runHooks(config, 'Stop', '*', payload, cwd)) {
+    for (const result of await runHooks(config, 'Stop', '*', payload, cwd, shell)) {
       if (result.timedOut) {
         warn('Stop hook timed out')
         continue
@@ -459,8 +397,7 @@ export function apply(ctx) {
 
   // SubagentStop — DSH's event is emit-only, so this is an observer.
   ctx.on('subagent/end', (info) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const cwd = process.cwd()
     const payload = {
       hook_event_name: 'SubagentStop',
@@ -473,14 +410,13 @@ export function apply(ctx) {
       stop_reason: info?.stopReason,
       last_assistant_message: Array.isArray(info?.lastAssistantMessage) ? info.lastAssistantMessage : undefined,
     }
-    void runHooks(config, 'SubagentStop', '*', payload, cwd).catch((error) => warn(String(error)))
+    void runHooks(config, 'SubagentStop', '*', payload, cwd, shell).catch((error) => warn(String(error)))
   })
 
   // PreCompact — observe compaction/start; DSH has no pre-compact waterfall.
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'compaction/start') return
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const cwd = session?.header?.cwd ?? process.cwd()
     const payload = {
       hook_event_name: 'PreCompact',
@@ -490,13 +426,12 @@ export function apply(ctx) {
       compaction_id: event?.data?.compactionId,
       source_command_id: event?.data?.sourceCommandId,
     }
-    void runHooks(config, 'PreCompact', '*', payload, cwd).catch((error) => warn(String(error)))
+    void runHooks(config, 'PreCompact', '*', payload, cwd, shell).catch((error) => warn(String(error)))
   })
 
   // SessionEnd — observe disposal.
   ctx.on('session/disposed', (session) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const cwd = session?.header?.cwd ?? process.cwd()
     const payload = {
       hook_event_name: 'SessionEnd',
@@ -504,13 +439,12 @@ export function apply(ctx) {
       cwd,
       reason: 'disposed',
     }
-    void runHooks(config, 'SessionEnd', '*', payload, cwd).catch((error) => warn(String(error)))
+    void runHooks(config, 'SessionEnd', '*', payload, cwd, shell).catch((error) => warn(String(error)))
   })
 
   // Notification — approximate with agent errors.
   ctx.on('agent/error', ({ agent, turn, step, error }) => {
-    const config = loadConfig()
-    if (!config || config.enabled === false) return
+    if (config?.enabled === false) return
     const cwd = cwdOf(agent)
     const payload = {
       hook_event_name: 'Notification',
@@ -520,6 +454,6 @@ export function apply(ctx) {
       step,
       message: error instanceof Error ? error.message : String(error),
     }
-    void runHooks(config, 'Notification', '*', payload, cwd).catch((err) => warn(String(err)))
+    void runHooks(config, 'Notification', '*', payload, cwd, shell).catch((err) => warn(String(err)))
   })
 }

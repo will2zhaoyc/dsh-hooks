@@ -1,13 +1,17 @@
 # Test matrix
 
-Version: `0.1.1`  
-DSH compatibility: `0.2.2-rc.5`, `0.3.0-rc.2`  
-Engine tests: **29** (6 hook-runner, 20 event-handler, 3 example)  
-Live checks: 7 event paths (see below)
+Version: `0.2.0`
+
+DSH compatibility: `0.3.0-rc.3`
+
+Engine tests: **29** (7 hook-runner, 19 event-handler, 3 example)
+
+Live checks: 7 event paths (0.1.1)
 
 ## Automated suite
 
 ```sh
+npm ci
 npm test
 ```
 
@@ -15,8 +19,12 @@ npm test
 |---|---|---|
 | Matcher, config flattening, JSON/decision parsing | 3 | pass |
 | Command hook stdin/stdout, exit codes, timeout | 3 | pass |
+| Hook commands routed through the injected shell service | 1 | pass |
 | Toolchain example: classifier, guard, SessionStart | 3 | pass |
-| Event handlers: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, observers, config/env/system prompt | 20 | pass |
+| Event handlers: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, observers, native Config schema/defaults, env/system prompt | 19 | pass |
+
+The event-level live checks were recorded on 0.1.1; 0.2.0 re-verified the guard,
+`BASH_ENV`, project mise activation, and system prompt on DSH `0.3.0-rc.3`.
 
 ## Event coverage
 
@@ -37,11 +45,11 @@ npm test
 
 | Check | Result |
 |---|---|
-| `hooks` re-read on every event | ✅ |
-| `systemPromptFile` re-read at assembly | ✅ |
-| `env` install/restore; `enabled:false` disables extensions | ✅ |
-| Invalid/missing config fails open with no cross-path cache leak | ✅ |
+| Native DSH Config schema: defaults for `enabled`/`hooks`/`env`/`systemPrompt`/`systemPromptOrder`; malformed `hooks` maps rejected | ✅ |
+| `enabled:false` disables hooks, `env`, and the system prompt section | ✅ |
+| `env` install/restore; `systemPrompt` exposed at the configured order | ✅ |
+| Hook commands routed through injected `ctx.shell` with `DSH_HOOKS=1` | ✅ |
 | Hook timeout and non-blocking exit fail open | ✅ |
 | `agent/disposed` clears Stop state | ✅ |
-| POSIX shell (`/bin/bash`) | tested on macOS/Ubuntu; Windows not tested |
-| DSH `0.3.0-rc.2` guard / `BASH_ENV` / system prompt / AGENTS | ✅ |
+| Hook execution through the POSIX test shell | pass on macOS/Ubuntu; Windows not tested |
+| DSH `0.3.0-rc.3` guard / `BASH_ENV` / project mise / system prompt / AGENTS | ✅ |

@@ -1,6 +1,6 @@
 {
   "name": "@will2zhaoyc/dsh-hooks",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, matchers, commands, and decisions.",
   "type": "module",
   "author": "will2zhaoyc",
@@ -52,5 +52,8 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
   }
 }

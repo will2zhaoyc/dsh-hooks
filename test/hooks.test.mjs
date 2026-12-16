@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { hookCommandsFor, matchMatcher, parseHookOutput, permissionDecision, runHook } from '../index.js'
+import { createTestShell } from './shell.mjs'
 
 test('matches Claude-Code-style matchers', () => {
   assert.equal(matchMatcher('*', 'bash'), true)
@@ -43,20 +44,37 @@ test('parses hook JSON and permission decisions', () => {
 })
 
 test('runs a command hook with JSON stdin', async () => {
-  const result = await runHook({ command: 'cat', timeout: 5 }, { hello: 'world' }, process.cwd())
+  const result = await runHook({ command: 'cat', timeout: 5 }, { hello: 'world' }, process.cwd(), createTestShell())
   assert.equal(result.code, 0)
   assert.deepEqual(JSON.parse(result.stdout), { hello: 'world' })
 })
 
 test('propagates a hook exit code and stderr', async () => {
-  const result = await runHook({ command: 'echo blocked >&2; exit 2', timeout: 5 }, {}, process.cwd())
+  const result = await runHook(
+    { command: 'echo blocked >&2; exit 2', timeout: 5 },
+    {},
+    process.cwd(),
+    createTestShell(),
+  )
   assert.equal(result.code, 2)
   assert.match(result.stderr, /blocked/)
 })
 
 test('kills a hook that exceeds its timeout', async () => {
   const started = Date.now()
-  const result = await runHook({ command: 'sleep 2', timeoutMs: 100 }, {}, process.cwd())
+  const result = await runHook({ command: 'sleep 2', timeoutMs: 100 }, {}, process.cwd(), createTestShell())
   assert.equal(result.timedOut, true)
   assert.ok(Date.now() - started < 1500)
+})
+
+test('routes hook commands through the injected shell service', async () => {
+  const shell = createTestShell()
+  const result = await runHook({ command: 'cat', timeout: 5 }, { hello: 'shell' }, process.cwd(), shell)
+  assert.equal(result.code, 0)
+  assert.deepEqual(JSON.parse(result.stdout), { hello: 'shell' })
+  assert.deepEqual(shell.calls.map((call) => call.type), ['resolve', 'execute'])
+  assert.equal(shell.calls[0].request.command, 'cat')
+  assert.equal(shell.calls[0].request.onExpiry, 'kill')
+  assert.deepEqual(shell.calls[0].request.env, { DSH_HOOKS: '1' })
+  assert.equal(shell.calls[1].spec.workdir, process.cwd())
 })

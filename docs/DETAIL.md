@@ -1,19 +1,20 @@
 # DSH 钩子
 
-这是一个适配 DSH 的通用 hooks 引擎，不是 Claude Code 桥接器。它读取
-`~/.dsh/hooks.json`，按事件和 matcher 执行命令，把退出码/JSON 映射成 DSH 的
-放行、拒绝、询问、阻断或上下文注入。
+一个运行在 DSH Host 上的插件：它用 DSH Config（Cordis Config）配置，在 DSH 的事件和
+服务上实现 Claude Code 形状的 hooks，并通过注入的 `ctx.shell` 执行命令。它**不是**
+DSH 内置的 hooks，也**不是** Claude Code 桥接器。按事件和 matcher 执行命令，把退出码/
+JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
 ## 它能做什么
 
 - **事件覆盖**：`SessionStart`、`UserPromptSubmit`、`PreToolUse`、
   `PostToolUse`、`Stop`、`SubagentStop`、`PreCompact`、`SessionEnd`、
   `Notification`。
-- **配置兼容**：hooks 数组、`matcher` 正则、`type: "command"`、`timeout`、
+- **配置兼容**：`hooks` 数组、`matcher` 正则、`type: "command"`、`timeout`、
   `exit 2` + stderr、`hookSpecificOutput.permissionDecision` 等写法与
   Claude Code 一致。
-- **DSH 增强**：`systemPromptFile` 常驻提示词、`env` 注入（如 `BASH_ENV`），
-  以及 DSH 的 `ask` 审批决策。
+- **DSH 增强**：内联 `systemPrompt` 常驻提示词（`systemPromptOrder`，默认 995）、
+  `env` 注入（如 `BASH_ENV`），以及 DSH 的 `ask` 审批决策。
 - **策略外置**：具体规则在 `~/.dsh/hooks/toolchain-guard.mjs`；改规则不需要
   改插件名、重装插件或重启 DSH。
 
@@ -36,40 +37,95 @@
 
 ## 配置
 
-默认 `~/.dsh/hooks.json`，可用 `DSH_HOOKS_CONFIG` 覆盖。示例：
+在 profile 的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 中，为 `dsh-hooks`
+插件行设置 `config`（DSH 的 Cordis Config）。字段：
 
-```json
-{
-  "enabled": true,
-  "systemPromptFile": "~/.dsh/hooks/toolchain-policy.md",
-  "env": { "BASH_ENV": "~/.dsh/hooks/mise-bash-env.sh" },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "bash",
-        "hooks": [
-          { "type": "command", "command": "node \"$HOME/.dsh/hooks/toolchain-guard.mjs\"", "timeout": 10 }
-        ]
-      }
-    ]
-  }
-}
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `true` | `false` 时跳过 hooks、`env` 和 `systemPrompt` |
+| `hooks` | object | `{}` | 按事件名分组的 Claude Code 形状 hooks |
+| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入，插件销毁时恢复 |
+| `systemPrompt` | string | `''` | 内联的常驻系统提示词；空字符串不添加 section |
+| `systemPromptOrder` | number | `995` | system prompt section 的顺序 |
+
+示例：
+
+```yaml
+- id: dsh-hooks
+  name: '@will2zhaoyc/dsh-hooks'
+  config:
+    enabled: true
+    hooks:
+      SessionStart:
+        - matcher: '*'
+          hooks:
+            - type: command
+              command: node "$HOME/.dsh/hooks/session-start.mjs"
+              timeout: 10
+      PreToolUse:
+        - matcher: bash
+          hooks:
+            - type: command
+              command: node "$HOME/.dsh/hooks/toolchain-guard.mjs"
+              timeout: 10
+    env:
+      BASH_ENV: ~/.dsh/hooks/mise-bash-env.sh
+    systemPrompt: |-
+      ## Toolchain policy (macOS)
+      Follow the policy in ~/.dsh/AGENTS.md.
+    systemPromptOrder: 995
 ```
 
-- `matcher` 是正则或 `*`；`PreToolUse` 匹配工具名，`SessionStart` 匹配来源。
-- `timeout` 单位是秒；也支持 `timeoutMs`。
+- `matcher` 是正则或 `*`；`PreToolUse`/`PostToolUse` 匹配工具名，`SessionStart`
+  匹配来源。
+- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒。
 - 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误。
-- 脚本以 `/bin/bash -c` 运行，cwd 是会话目录，stdin 是 JSON 事件。
-- `hooks` 每个事件重新读取，改 hook 不用重载；`systemPromptFile` 每次组装重读；
-  `env` 在插件激活时采样，改 `env` 后需要在 Plugins 里禁用/启用一次。
+- 命令通过注入的 `ctx.shell` 执行，cwd 是会话目录，stdin 是 JSON 事件，并带
+  `DSH_HOOKS=1`；shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
+- `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
+  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env` 和提示词。
+- 配置是插件行的 DSH Config，由 DSH 随插件加载。它不再来自单独的外部文件，也不会
+  在每个事件上重读。
+
+完整的示例配置见
+[`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。
 
 ## 安全
 
-Hook 以 Host 权限运行，`~/.dsh/hooks.json` 及其脚本应视为可信代码。它不是
-沙箱；配置读取失败或脚本非阻断错误会放行，只有明确 `exit 2` 或
+Hook 通过注入的 `ctx.shell` 以 Host 权限运行，并继承 DSH 执行器的策略（shell 选择、
+超时、审批等）。插件 Config 中的命令和 `~/.dsh/hooks/` 下的脚本应视为可信代码。它
+不是沙箱；shell 执行失败或脚本非阻断错误会放行，只有明确 `exit 2` 或
 `permissionDecision: "deny"` 才会拦截。
 
 ## 关闭
 
-在 **Plugins** 中禁用/移除 `dsh-hooks`；或在 `~/.dsh/hooks.json` 设
-`"enabled": false`。配置在每个事件上重新读取，不必重启。
+在 **Plugins** 中禁用/移除 `dsh-hooks`；或在 profile 的 `cordis.patch.yml` 的
+`dsh-hooks` 行 `config` 中设 `enabled: false`。后者会跳过 hooks、`env` 和
+`systemPrompt`。
+
+## 从 0.1.x 迁移
+
+0.2.0 是破坏性配置迁移。
+
+- 0.1.x 从 `~/.dsh/hooks.json`（或 `DSH_HOOKS_CONFIG` 指定的文件）读取配置。0.2.0
+  不再读取这些位置，也不再支持 `systemPromptFile`；配置改为 profile
+  `cordis.patch.yml` 中 `dsh-hooks` 插件行的 `config`（DSH Cordis Config）。
+- 把旧的 `hooks`（保持 Claude Code 形状）、`env`、`enabled`、`systemPromptOrder`
+  移入 `config`；旧的 `version` 字段不再需要。
+- 把 `systemPromptFile` 指向文件的内容内联到 `systemPrompt`：
+
+  ```yaml
+  config:
+    systemPrompt: |-
+      ## Toolchain policy (macOS)
+      ...
+  ```
+
+- 不再按事件重读，也不在每次组装时读取文件：`hooks` 和 `systemPrompt` 都是插件
+  Config 的一部分。`env` 仍在插件激活时写入未设置的变量，销毁时恢复。
+- 命令执行从 `node:child_process` 改为注入的 `ctx.shell`
+  （`inject = ['tools', 'systemPrompt', 'shell']`）；命令带 `DSH_HOOKS=1`，并继承
+  执行器的 shell 选择与策略。hook 超时仍按 `timeout`/`timeoutMs` 处理，非阻断错误
+  仍会放行。
+- 可运行示例见
+  [`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。

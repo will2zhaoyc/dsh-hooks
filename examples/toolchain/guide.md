@@ -12,23 +12,32 @@ It assumes:
 
 ## Files
 
-- `hooks.json` — hooks config to merge into `~/.dsh/hooks.json`.
+- `config.patch.yml` — the `dsh-hooks` profile patch entry, with `hooks`, `env`,
+  inline `systemPrompt`, and `systemPromptOrder: 995`.
 - `toolchain-guard.mjs` — `PreToolUse` entry point (reads JSON from stdin).
 - `toolchain-rules.mjs` — the command classifier and messages.
 - `session-start.mjs` — adds a project note when `.mise.toml` is present.
 - `mise-bash-env.sh` — `BASH_ENV` script for non-interactive bash calls.
-- `toolchain-policy.md` — always-on system prompt section.
+- `toolchain-policy.md` — the policy text used as the inline `systemPrompt`.
 
 ## Install
 
+Copy the scripts to `~/.dsh/hooks/`:
+
 ```sh
 mkdir -p ~/.dsh/hooks
-cp examples/toolchain/*.mjs examples/toolchain/*.sh examples/toolchain/*.md ~/.dsh/hooks/
-cp examples/toolchain/hooks.json ~/.dsh/hooks.json   # or merge the hooks array
+cp examples/toolchain/*.mjs examples/toolchain/*.sh ~/.dsh/hooks/
 ```
 
-Then enable `dsh-hooks` in the DSH profile. The example `hooks.json` points at
-`$HOME/.dsh/hooks/...`, so it works after copying.
+Then merge the `dsh-hooks` entry from `examples/toolchain/config.patch.yml`
+into the `cordis.patch.yml` of the DSH profile you use (for example
+`~/.dsh/profiles/desktop/cordis.patch.yml`). Merge the entry rather than
+replacing the whole profile file. The example commands reference
+`$HOME/.dsh/hooks/...`, so they work after copying.
+
+The `systemPrompt` is inline in the Config, not a separate file. If you change
+the policy, edit the `systemPrompt` text in the merged Config; copy the same
+text to `toolchain-policy.md` if you want to keep the source file in sync.
 
 ## Test
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.2.0] - 2026-12-16
+
+### Breaking
+
+- Configuration moved from the external `~/.dsh/hooks.json` file (and
+  `DSH_HOOKS_CONFIG`) to the DSH plugin line's Cordis Config. The plugin now
+  exports a `Config` schema with `enabled`, `hooks`, `env`, `systemPrompt`, and
+  `systemPromptOrder`; `hooks.json`, `DSH_HOOKS_CONFIG`, and `systemPromptFile`
+  are no longer read. `systemPrompt` is inline text.
+- Hook commands are executed through the injected `ctx.shell` service
+  (`inject = ['tools', 'systemPrompt', 'shell']`) instead of
+  `node:child_process`, so they inherit the Host executor's policy.
+  `DSH_HOOKS=1` is still set.
+
+### Changed
+
+- `enabled: false` now comes from the plugin Config and skips hooks, `env`, and
+  the system prompt section.
+- `systemPromptOrder` defaults to `995`; `systemPrompt` defaults to an empty
+  string and adds no section when empty.
+- `env` is still applied at plugin activation (only variables the Host has not
+  set) and restored on dispose.
+- Tests use the fake shell in `test/shell.mjs`: 29 tests (7 hook-runner, 19
+  event-handler, 3 toolchain example).
+- Updated the docs and the toolchain example for the DSH Config; added
+  `examples/toolchain/config.patch.yml` and removed
+  `examples/toolchain/hooks.json`.
+
+### Migration
+
+- Move `hooks`, `env`, `enabled`, and `systemPromptOrder` from the old JSON into
+  the `config` of the `dsh-hooks` line in
+  `~/.dsh/profiles/<profile>/cordis.patch.yml`.
+- Replace `systemPromptFile` with inline `systemPrompt` (the file's contents).
+- Remove `DSH_HOOKS_CONFIG` and `hooks.json`; the Config is loaded by DSH with
+  the plugin, not re-read per event.
+- Hook commands now run through `ctx.shell`; a hook timeout or other
+  non-blocking error still fails open.
+
 ## [0.1.1] - 2026-12-14
 
 ### Changed

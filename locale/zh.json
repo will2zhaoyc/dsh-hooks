@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH 钩子",
-    "description": "DSH 原生 hooks 引擎，兼容 Claude Code 风格的 hooks 配置、匹配器、命令和决策。",
+    "description": "DeepSeek Harness Host 插件，兼容 Claude Code 形状的 hooks，配置位于插件的 DSH Config 中。",
     "detail": "docs/DETAIL.md"
   }
 }
