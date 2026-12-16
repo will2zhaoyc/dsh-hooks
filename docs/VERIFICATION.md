@@ -1,10 +1,63 @@
 # Verification
 
 Date: 2026-12-16 (Asia/Shanghai)
-Version: `0.2.1`
+Version: `0.3.0`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
+
+## 0.3.0 会话面板钩子事件
+
+Running DSH: `0.3.0-rc.3`. The bundle was reinstalled from this checkout as a
+local link (pnpm reported `@will2zhaoyc/dsh-hooks 0.3.0 <- …/plugins/dsh-hooks`)
+after removing the previous npm copy. `plugin_manager` returned `application:
+applied`, `enabled: true`, and no warnings. A later `set_plugin` on
+`include:dsh-hooks` recomposed the latest source.
+
+| Check | Result |
+|---|---|
+| Host Config | `Config.listConfigs` lists `include:dsh-hooks` with `patchId: dsh-hooks` and `status: schema` |
+| Client slot | `Slots.listSubTree` on `conversation.session.panel.section` lists the `dsh-hooks` occupant at `order: 120`, `active: true` |
+| Client module | `client.js` passes `node --check`; the manifest exports `./client` and declares `dsh.client` (`platform: web`, `immediately: true`) |
+| Unit suite | 34 tests, 34 pass (8 hook-runner, 22 event-handler, 3 toolchain example, 1 client module) |
+| Session event log | bounded newest-first snapshots with a lifetime `total` and `counts` over retained events (`retained`); a missing `sessionId` returns HTTP 400 and `cache-control: no-store` is set |
+
+### Verification limits
+
+- Computer Use reported `screenRecording: false` and `accessibility: false`,
+  and the Web endpoint returns 401 without the authenticated browser session,
+  so the agent could not capture or interact with the page itself. The live
+  slot occupant is verified; the agent did not exercise the rendered panel or
+  the authenticated GET end to end.
+- The session events route and the hook event log are covered by unit tests in
+  `test/events.test.mjs`; the UI polls `GET /api/dsh-hooks/session` from the
+  registered Session panel section when a browser page is connected.
+- A read-only UI/UX review subagent checked the source and the host Session
+  panel CSS. Fixes applied after that review: summary counts now cover the
+  loaded retained window (with a `Latest N of M events` label after eviction);
+  readable labels use host label colours instead of low-contrast state
+  colours (state tone stays on the decorative dot); `asked` reads as an
+  approval request rather than a live pending count; poll failures keep the
+  last list and show a retry line; the expanded view repeats the full event
+  title; and the busy summary is no longer an `aria-live` region.
+
+### Rendered evidence (user-provided screenshot)
+
+The user later supplied a screenshot of the running Desktop Web surface for
+this Session. It shows the `钩子事件` section beneath `上下文` (dsh-context),
+with the summary `6 次事件 · 1 次拦截` and six newest-first
+`PreToolUse · bash` rows: five `已放行 · 3 个钩子` rows at 23:02:40–23:03:30
+and one earlier `已拦截 · toolchain-guard 拦…` row at 23:02:33. The section
+renders at the intended order, the summary/row wording and status tones match
+the design, the blocked reason is clipped inside its row, and the light theme
+is legible. A follow-up user screenshot expands the 23:03:30 row and shows the
+repeated full title, `时间：2026/12/16 23:03:30 · 耗时：200ms`, and three
+per-hook runs: `已放行 · toolchain-guard.mjs · 81ms`,
+`已放行 · model-ops-guard.mjs · 62ms`, and
+`已放行 · release-guard.mjs · 57ms` (81 + 62 + 57 = 200ms). This confirms the
+disclosure, expanded details, full-title repeat, and the per-run fields.
+The Retry state, folding when two or more rows are hidden, dark theme, and
+keyboard interaction remain visually unverified.
 
 ## 0.2.0 原生配置与 shell
 
@@ -34,11 +87,13 @@ npm ci
 npm test
 ```
 
-Result: 29 tests, 29 pass, 0 fail: 7 hook-runner, 19 event-handler, and 3
-toolchain-example tests. Coverage includes matchers, hook flattening,
+Result: 34 tests, 34 pass, 0 fail: 8 hook-runner, 22 event-handler, 3
+toolchain-example tests, and 1 client-module test. Coverage includes matchers,
+hook flattening,
 JSON/decision parsing, command-hook stdin/stdout, exit codes, timeout killing,
 routing through the injected shell service, native Config defaults/schema,
-`env`/`systemPrompt`, and disposal cleanup. See
+`env`/`systemPrompt`, disposal cleanup, the bounded event log, the session
+events route, and SessionStart/SubagentStop recording. See
 [TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).
 
 ## Capability gaps (current DSH seams)

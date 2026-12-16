@@ -1,6 +1,6 @@
 # Test findings and fixes
 
-Version: `0.2.1`
+Version: `0.3.0`
 
 ## Fixed in 0.1.x (historical)
 
@@ -14,10 +14,14 @@ Version: `0.2.1`
 
 ## Test coverage added
 
-- 29 automated tests: 7 hook-runner, 19 event-handler, and 3 toolchain example.
-- 19 event-handler tests covering allow/deny/ask, context injection, exit codes,
+- 34 automated tests: 8 hook-runner, 22 event-handler, 3 toolchain example, and
+  1 client-module test.
+- 22 event-handler tests covering allow/deny/ask, context injection, exit codes,
   timeouts, Stop steering and `stop_hook_active`, loop guard, observer payloads,
-  native DSH Config schema/defaults, `env`/`systemPrompt`, and disposal cleanup.
+  native DSH Config schema/defaults, `env`/`systemPrompt`, disposal cleanup,
+  the bounded hook event log, the session events route, SessionStart /
+  SubagentStop recording, and the client module's slot registration/locale
+  dictionaries.
 - Live checks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
   `PostToolUse`, `Stop`, `SubagentStop`, and `SessionEnd` (recorded on 0.1.1).
 
@@ -34,3 +38,10 @@ Version: `0.2.1`
   has no direct chat-message surface.
 - `PreCompact` and `Notification` are unit-tested only; no deterministic live
   trigger was used.
+- The Session panel hook event list is a bounded in-memory Host view (200
+  events per Session, 100 Sessions, LRU). It is cleared on Host restart and is
+  not a durable audit log or part of the Session log. It stores clipped
+  summaries only, never prompts, tool inputs, or stdout.
+- The Session panel section polls the session route every two seconds while
+  mounted; there is no push channel. A Host without the optional `connection`
+  service has no browser route and shows no section.

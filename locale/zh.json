@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH 钩子",
-    "description": "DeepSeek Harness Host 插件，兼容 Claude Code 形状的 hooks，配置位于插件的 DSH Config 中。",
+    "description": "DeepSeek Harness Host 插件，兼容 Claude Code 形状的 hooks，配置位于插件的 DSH Config 中，并在会话面板中显示当前会话的钩子事件。",
     "detail": "docs/DETAIL.md"
   }
 }

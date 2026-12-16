@@ -17,6 +17,8 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
   `env` 注入（如 `BASH_ENV`），以及 DSH 的 `ask` 审批决策。
 - **策略外置**：具体规则在 `~/.dsh/hooks/toolchain-guard.mjs`；改规则不需要
   改插件名、重装插件或重启 DSH。
+- **会话面板**：在 Web 会话面板中显示当前会话的 Hook 事件列表、结果计数和
+  单条事件的 Hook 运行明细。
 
 ## 能力边界
 
@@ -34,6 +36,41 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
 `PermissionRequest` 在 v1 未单独接线；常见的权限判断请用 `PreToolUse` 的
 `ask`。
+
+## 会话面板可视化
+
+Web profile 中，插件会在会话面板（Conversation 标题旁的头部开关）注册一个
+**钩子事件**分区，`order: 120`（Change requests 之后）。分区只读取当前
+`sessionId` 的事件，切换会话时列表随之切换；没有事件时不渲染，空分区由面板
+隐藏。
+
+- 摘要行：已加载事件数（被淘汰后显示“最近 N / M 次事件”）以及 `blocked`、
+  `asked`、`error`/`timeout` 次数。`asked` 的文案是“已请求确认”，不假装是
+  仍在等待的审批数量。
+- 事件行：按最新在前显示事件名与对象（如 `PreToolUse · bash`）、结果、本地
+  时钟时间，以及事件结果/原因摘要。点击一行展开该次事件的每个 Hook 运行：
+  脚本名（取命令中的脚本 basename 并截断）、结果、耗时、退出码和原因/上下文。
+- 列表先显示 5 条；只有当折叠会隐藏至少 2 条时，才使用会话面板提供的
+  `conversation.session.panel.fold` 控件。样式沿用面板的
+  `data-session-panel-row` / `data-row-part` 行结构，颜色只引用
+  `--dsw-alias-*` 主题变量。结果文字使用 `label-primary/secondary`；
+  `state-*` 色调只放在装饰性的状态点（旁边始终有结果文字）。
+- 数据来自 Host 的每会话有界内存日志（`createHookEventLog`）：最多 200 条
+  事件、100 个会话（LRU），每个条目只保留事件名、对象、结果、耗时、Hook
+  脚本名、截断后的原因/上下文（400 字符）和时间戳；不保存提示词、工具输入
+  或 stdout。Host 进程重启会清空日志；它不写会话日志，也不是持久化审计。
+- 浏览器每 2 秒读取
+  `GET /api/dsh-hooks/session?sessionId=…&limit=…`（默认 50，最大 200，
+  `cache-control: no-store`）。路由通过可选的 `connection` 服务用
+  `connection.fetch.register` 注册；CLI profile 没有该服务时不注册。响应为
+  `{ ok, sessionId, total, retained, revision, counts, events }`：`total` 是
+  本会话累计记录数，`retained` 是内存中保留的数量，`counts` 覆盖保留的事件，
+  `events` 最新在前。浏览器一次读取至多 200 条。轮询失败会保留上次列表并显示
+  带“重试”的重试提示（首次失败也显示提示），不会静默把旧数据当成最新。
+  分区使用 `conversation.session.panel.section` 注册，`locale` 提供中英文
+  文案。
+- 结果取值：`allowed`、`blocked`、`asked`、`context`、`timeout`、`error`、
+  `observed`。`enabled: false` 时不记录事件，分区自然不显示。
 
 ## 配置
 

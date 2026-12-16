@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { hookCommandsFor, matchMatcher, parseHookOutput, permissionDecision, runHook } from '../index.js'
+import { hookCommandsFor, hookLabel, matchMatcher, parseHookOutput, permissionDecision, runHook } from '../index.js'
 import { createTestShell } from './shell.mjs'
 
 test('matches Claude-Code-style matchers', () => {
@@ -77,4 +77,11 @@ test('routes hook commands through the injected shell service', async () => {
   assert.equal(shell.calls[0].request.onExpiry, 'kill')
   assert.deepEqual(shell.calls[0].request.env, { DSH_HOOKS: '1' })
   assert.equal(shell.calls[1].spec.workdir, process.cwd())
+})
+
+test('labels hook commands by script name', () => {
+  assert.equal(hookLabel('node "$HOME/.dsh/hooks/toolchain-guard.mjs"'), 'toolchain-guard.mjs')
+  assert.equal(hookLabel('/usr/local/bin/guard.sh --strict'), 'guard.sh')
+  assert.equal(hookLabel('  '), 'hook')
+  assert.ok(hookLabel('node -e "process.exit(0)"').length <= 48)
 })

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-0.2.1-brightgreen)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.3.0-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A Host plugin for DeepSeek Harness (DSH) that implements Claude Code-shaped
@@ -19,17 +19,18 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.2.1**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; 0.2.0 is
-verified on `0.3.0-rc.3`. The engine has 29 automated tests (7 hook-runner, 19
-event-handler, 3 toolchain example); 0.1.1 also recorded 7 live event paths.
+Current version: **0.3.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; 0.3.0 is
+verified on `0.3.0-rc.3`. The engine has 34 automated tests (8 hook-runner, 22
+event-handler, 3 toolchain example, 1 client module); 0.1.1 also recorded 7
+live event paths.
 See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Published to npm as `@will2zhaoyc/dsh-hooks@0.2.1` under `latest`:
+Package version `@will2zhaoyc/dsh-hooks@0.3.0`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.2.1
+npm install @will2zhaoyc/dsh-hooks@0.3.0
 # or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -121,6 +122,42 @@ commands through `ctx.shell`. Move the old config fields into `config` on the
 `enabled` are unchanged, and `systemPrompt` is now inline text rather than a
 file path. See [docs/DETAIL.md](docs/DETAIL.md) for the full migration notes.
 
+## Session panel
+
+In the Web profile, `dsh-hooks` adds a **Hook events** section to the
+Session panel (the header toggle beside the Conversation title). The section is
+scoped to the open Session, so switching Sessions switches the event list.
+
+- A summary line gives the loaded event count plus its blocked, approval-request,
+  and failed counts. Once older events have been evicted, the count reads
+  `Latest N of M events`; the outcome counts cover the retained rows.
+- Rows show the newest event first, with the hook event name and subject (for
+  example `PreToolUse · bash`), the outcome, and the local clock time. Click a
+  row to see each hook run: script label, outcome, duration, exit code, and the
+  clipped reason or injected context. The row's detail line stays clipped;
+  expanding the row reveals the full stored text.
+- The list shows five rows and uses the Session panel's own fold control when
+  two or more older rows remain. Outcomes are `allowed`, `blocked`, `asked`,
+  `context`, `timeout`, `error`, and `observed`. `asked` is shown as
+  “Approval requested”; it is a historical record and does not track the later
+  approval result.
+- The Host keeps a bounded in-memory log per Session: 200 events and 100
+  Sessions, least recently used first out. Entries contain only the event
+  name, subject, outcome, durations, hook script label, a clipped reason or
+  context (400 characters), and timestamps. Prompts, tool inputs, and stdout
+  are not retained. The log is cleared when the Host process restarts; it is
+  not part of the Session log.
+- The browser reads the current Session's list from the authenticated exact
+  route `GET /api/dsh-hooks/session?sessionId=…&limit=…` (default 50, maximum
+  200; `cache-control: no-store`). The response includes a lifetime `total`, a
+  `retained` count, `counts` over the retained events, and newest-first
+  `events`. The route is registered only while the
+  optional `connection` service is available, so CLI profiles keep working.
+  The section polls every two seconds while mounted and renders nothing when
+  the Session has no events or `enabled: false`. A failed poll keeps the last
+  loaded list and shows a retry line; an initial failure shows that line
+  without a list.
+
 ## Event mapping
 
 | Claude Code hook | DSH interception point | Capability |
@@ -186,10 +223,11 @@ npm ci
 npm test
 ```
 
-29 tests: 7 hook-runner (matching, decision parsing, command hooks, timeout,
-and injected-shell routing), 19 event-handler cases, and 3 toolchain example
-tests. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and
-[ISSUES.md](docs/ISSUES.md).
+34 tests: 8 hook-runner (matching, decision parsing, command hooks, timeout,
+hook labels, and injected-shell routing), 22 event-handler cases (including
+the bounded event log, its session route, and live-session outcomes), 3
+toolchain example tests, and 1 client-module test. See
+[TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Development
 
@@ -208,6 +246,10 @@ not cover commands run directly in a terminal. See
 
 ## Versioning
 
+- `0.3.0` adds the Session panel **Hook events** section, a bounded per-Session
+  in-memory hook event log, and its authenticated
+  `GET /api/dsh-hooks/session` route. Hook decisions and Config are unchanged;
+  the new `./client` export provides the browser half.
 - `0.2.1` is a docs-only release correcting the npm README that was captured
   before the 0.2.0 documentation was finalized. Runtime code is unchanged from
   `0.2.0`.

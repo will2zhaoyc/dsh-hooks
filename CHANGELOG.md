@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- A **Hook events** section in the Web Session panel
+  (`conversation.session.panel.section`, order 120), scoped to the open
+  Session. It shows a summary line, newest-first event rows, the Session
+  panel's fold control, and click-to-expand per-hook details.
+- A bounded in-memory Host event log (200 events per Session, 100 Sessions
+  LRU) that records event name, subject, outcome, duration, hook script label,
+  clipped reason/context, and timestamps. It does not store prompts, tool
+  inputs, or stdout; it is cleared when the Host process restarts.
+- An authenticated `GET /api/dsh-hooks/session?sessionId=…&limit=…` route
+  registered through the optional `connection` service. Responses carry
+  `cache-control: no-store`, a lifetime `total`, a `retained` count, outcome
+  counts over the retained events, and newest-first `events`.
+- The browser half (`./client`, `dsh.client` with `platform: web`) with English
+  and Simplified Chinese dictionaries and two-second polling.
+
+### Changed
+
+- Hook decisions and the DSH Config are unchanged. Tests grew from 29 to 34
+  (8 hook-runner, 22 event-handler, 3 toolchain example, 1 client module).
+
 ## [0.2.1] - 2026-12-16
 
 ### Fixed

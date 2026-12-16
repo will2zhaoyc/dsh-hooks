@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { apply, Config } from '../index.js'
+import { apply, Config, createHookEventLog } from '../index.js'
 import { createTestShell } from './shell.mjs'
 
 const DENY = 'process.stderr.write("DENY_REASON\\n"); process.exit(2)'
@@ -58,6 +58,7 @@ function createHarness(configOrFactory) {
 
   const handlers = new Map()
   const effects = []
+  const routes = new Map()
   let promptSection
   const ctx = {
     effect(fn) {
@@ -70,6 +71,18 @@ function createHarness(configOrFactory) {
       return () => handlers.delete(name)
     },
     shell,
+    connection: {
+      fetch: {
+        register(route) {
+          routes.set(route.path, route)
+          return () => routes.delete(route.path)
+        },
+      },
+    },
+    inject(deps, callback) {
+      if (Array.isArray(deps) && deps.includes('connection')) return callback(ctx)
+      return undefined
+    },
     systemPrompt: {
       section(section) {
         promptSection = section
@@ -87,6 +100,7 @@ function createHarness(configOrFactory) {
     handlers,
     shell,
     promptSection: () => promptSection,
+    route: (path) => routes.get(path),
     invoke(name, ...args) {
       const handler = handlers.get(name)
       if (!handler) throw new Error(`missing handler: ${name}`)
@@ -138,6 +152,28 @@ async function waitFor(predicate, timeoutMs = 3000) {
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
   throw new Error('timed out waiting for hook output')
+}
+
+async function readSessionEvents(h, sessionId, limit) {
+  const route = h.route('/api/dsh-hooks/session')
+  assert.ok(route, 'session events route is registered')
+  const url = new URL('http://dsh.test/api/dsh-hooks/session')
+  url.searchParams.set('sessionId', sessionId)
+  if (limit !== undefined) url.searchParams.set('limit', String(limit))
+  const response = await route.fetch(new Request(url))
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  return { status: response.status, body: await response.json() }
+}
+
+async function waitForSessionEvents(h, sessionId, predicate, timeoutMs = 3000) {
+  const started = Date.now()
+  let last
+  while (Date.now() - started < timeoutMs) {
+    last = await readSessionEvents(h, sessionId)
+    if (predicate(last.body)) return last
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`timed out waiting for session events: ${JSON.stringify(last?.body)}`)
 }
 
 test('PreToolUse denies on exit 2', async (t) => {
@@ -608,6 +644,130 @@ test('systemPrompt from Config is exposed with the configured order', async (t) 
 
   assert.equal(h.promptSection().order, 1000)
   assert.equal(h.promptSection().text(), 'POLICY_V1')
+})
+
+test('hook event log keeps bounded newest-first snapshots', () => {
+  const log = createHookEventLog({ maxEvents: 2 })
+  for (let i = 1; i <= 3; i += 1) {
+    log.record('s1', {
+      at: i,
+      event: 'PreToolUse',
+      outcome: i === 3 ? 'blocked' : 'allowed',
+      durationMs: i,
+      runs: [{ hook: 'guard.mjs', outcome: 'allowed', durationMs: 1 }],
+    })
+  }
+  const snapshot = log.snapshot('s1', 50)
+  assert.equal(snapshot.total, 3)
+  assert.equal(snapshot.retained, 2)
+  assert.equal(snapshot.revision, 3)
+  assert.deepEqual(snapshot.events.map((event) => event.id), [3, 2])
+  assert.equal(snapshot.counts.blocked, 1)
+  assert.equal(snapshot.counts.allowed, 1)
+  assert.equal(snapshot.events[0].runs[0].hook, 'guard.mjs')
+  assert.equal(log.snapshot('s1', 1).events.length, 1)
+  assert.equal(log.snapshot('s1', 1).events[0].id, 3)
+  assert.equal(log.snapshot('missing').total, 0)
+  assert.equal(log.record('', { event: 'PreToolUse' }), undefined)
+
+  const lru = createHookEventLog({ maxSessions: 2 })
+  lru.record('a', { event: 'PreToolUse' })
+  lru.record('b', { event: 'PreToolUse' })
+  lru.snapshot('a')
+  lru.record('c', { event: 'PreToolUse' })
+  assert.equal(lru.snapshot('a').total, 1)
+  assert.equal(lru.snapshot('b').total, 0)
+})
+
+test('session events route validates sessionId and isolates sessions', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: writeScript(dir, 'deny.mjs', DENY) }],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const route = h.route('/api/dsh-hooks/session')
+  assert.equal(route.methods[0], 'GET')
+  const bad = await route.fetch(new Request('http://dsh.test/api/dsh-hooks/session'))
+  assert.equal(bad.status, 400)
+  assert.equal((await bad.json()).ok, false)
+
+  const { agent } = makeAgent(h.dir)
+  await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'x' }, agent),
+    async () => ({ kind: 'allow' }),
+  )
+
+  const own = await readSessionEvents(h, 'session-1')
+  assert.equal(own.status, 200)
+  assert.equal(own.body.ok, true)
+  assert.equal(own.body.revision, 1)
+  assert.equal(own.body.total, 1)
+  assert.equal(own.body.counts.blocked, 1)
+  assert.equal(own.body.events[0].event, 'PreToolUse')
+  assert.equal(own.body.events[0].subject, 'bash')
+  assert.equal(own.body.events[0].outcome, 'blocked')
+  assert.match(own.body.events[0].reason, /DENY_REASON/)
+  assert.equal(own.body.events[0].runs[0].hook, 'deny.mjs')
+  assert.equal(own.body.events[0].runs[0].outcome, 'blocked')
+  assert.equal(own.body.events[0].runs[0].code, 2)
+  assert.ok(own.body.events[0].durationMs >= 0)
+  assert.equal(typeof own.body.events[0].at, 'number')
+
+  const other = await readSessionEvents(h, 'other-session')
+  assert.equal(other.body.total, 0)
+  assert.deepEqual(other.body.events, [])
+})
+
+test('SessionStart context and SubagentStop observer become session events', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      SessionStart: [
+        {
+          matcher: '*',
+          hooks: [{ type: 'command', command: writeScript(dir, 'ctx.mjs', contextScript('START_CTX')) }],
+        },
+      ],
+      SubagentStop: [
+        { matcher: '*', hooks: [{ type: 'command', command: 'true' }] },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const { agent, injected } = makeAgent(h.dir)
+  await h.invoke('agent/created', { agent, source: 'startup' })
+  assert.equal(injected.length, 1)
+
+  const start = await readSessionEvents(h, 'session-1')
+  assert.equal(start.body.total, 1)
+  assert.equal(start.body.events[0].event, 'SessionStart')
+  assert.equal(start.body.events[0].subject, 'startup')
+  assert.equal(start.body.events[0].outcome, 'context')
+  assert.equal(start.body.events[0].runs[0].outcome, 'context')
+  assert.equal(start.body.events[0].runs[0].reason, 'START_CTX')
+
+  await h.invoke('subagent/end', {
+    id: 'child-1',
+    parentSessionId: 'session-1',
+    runId: 'run-1',
+    provider: 'spawn',
+    local: true,
+    stopReason: 'end_turn',
+  })
+  const child = await waitForSessionEvents(h, 'child-1', (body) => body.total === 1)
+  assert.equal(child.body.events[0].event, 'SubagentStop')
+  assert.equal(child.body.events[0].subject, 'end_turn')
+  assert.equal(child.body.events[0].outcome, 'observed')
+  assert.equal(child.body.events[0].runs[0].hook, 'true')
+  assert.equal(child.body.events[0].runs[0].outcome, 'observed')
 })
 
 test('Config schema provides native defaults', () => {

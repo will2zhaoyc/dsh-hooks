@@ -1,10 +1,10 @@
 # Test matrix
 
-Version: `0.2.1`
+Version: `0.3.0`
 
 DSH compatibility: `0.3.0-rc.3`
 
-Engine tests: **29** (7 hook-runner, 19 event-handler, 3 example)
+Engine tests: **34** (8 hook-runner, 22 event-handler, 3 example, 1 client module)
 
 Live checks: 7 event paths (0.1.1)
 
@@ -20,8 +20,11 @@ npm test
 | Matcher, config flattening, JSON/decision parsing | 3 | pass |
 | Command hook stdin/stdout, exit codes, timeout | 3 | pass |
 | Hook commands routed through the injected shell service | 1 | pass |
+| Hook labels from configured commands | 1 | pass |
 | Toolchain example: classifier, guard, SessionStart | 3 | pass |
-| Event handlers: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, observers, native Config schema/defaults, env/system prompt | 19 | pass |
+| Hook event log snapshots and the session events route | 2 | pass |
+| Event handlers: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, observers, native Config schema/defaults, env/system prompt, SessionStart/SubagentStop recording | 20 | pass |
+| Client module: Hook events section registration and locale dictionaries | 1 | pass |
 
 The event-level live checks were recorded on 0.1.1; 0.2.0 re-verified the guard,
 `BASH_ENV`, project mise activation, and system prompt on DSH `0.3.0-rc.3`.
@@ -51,5 +54,7 @@ The event-level live checks were recorded on 0.1.1; 0.2.0 re-verified the guard,
 | Hook commands routed through injected `ctx.shell` with `DSH_HOOKS=1` | ✅ |
 | Hook timeout and non-blocking exit fail open | ✅ |
 | `agent/disposed` clears Stop state | ✅ |
+| Hook event log is bounded, newest-first and keeps a lifetime total with counts over retained events | ✅ |
+| Session events route rejects a missing `sessionId`, isolates sessions, and sets `cache-control: no-store` | ✅ |
 | Hook execution through the POSIX test shell | pass on macOS/Ubuntu; Windows not tested |
 | DSH `0.3.0-rc.3` guard / `BASH_ENV` / project mise / system prompt / AGENTS | ✅ |

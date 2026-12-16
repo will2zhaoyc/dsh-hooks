@@ -8,18 +8,18 @@
 `ctx.shell` 执行命令，把退出码和 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文
 注入。
 
-当前版本：**0.2.1**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.2.0 已在
-`0.3.0-rc.3` 上验证。29 个自动化测试（7 hook-runner、19 event-handler、3 example）
+当前版本：**0.3.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.3.0 已在
+`0.3.0-rc.3` 上验证。34 个自动化测试（8 hook-runner、22 event-handler、3 example、1 client）
 与 7 条真实事件路径（0.1.1 记录）；见
 [TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-已发布到 npm：`@will2zhaoyc/dsh-hooks@0.2.1`（`latest`）：
+包版本：`@will2zhaoyc/dsh-hooks@0.3.0`：
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.2.1
+npm install @will2zhaoyc/dsh-hooks@0.3.0
 # 或：npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -105,7 +105,36 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 
 完整字段和事件映射见 [README.md](../README.md)。
 
+## 会话面板
+
+在 Web profile 中，`dsh-hooks` 会在会话面板（Conversation 标题旁的头
+部开关）里增加一个**钩子事件**分区。分区按当前会话读取，切换会话时事件列表
+也随之切换。
+
+- 摘要行显示已加载的事件数，以及拦截、确认请求、异常的次数；旧事件被淘汰后，
+  计数显示为“最近 N / M 次事件”，结果计数覆盖内存中保留的行。
+- 事件按最新在前排列：显示 hook 事件名与对象（如 `PreToolUse · bash`）、
+  结果和本地时间。点击一行可展开每个 hook 的运行结果：脚本名、结果、耗时、
+  退出码，以及截断后的原因或注入的上下文；完整存储文本随展开显示。
+- 列表显示 5 条，剩余 2 条及以上时使用会话面板自带的折叠控件。结果取值为
+  `allowed`、`blocked`、`asked`、`context`、`timeout`、`error`、`observed`。
+  `asked` 显示为“已请求确认”，是历史记录，不跟踪之后审批的实际结果。
+- Host 为每个会话保存有上限的内存日志：200 条事件、100 个会话（最近最少使用
+  的会话先淘汰）。条目只包含事件名、对象、结果、耗时、hook 脚本名、截断后的
+  原因或上下文（400 字符）和时间戳，不保留提示词、工具输入或 stdout。日志在
+  Host 进程重启后清空，不写入会话日志。
+- 浏览器通过需要认证的精确路由
+  `GET /api/dsh-hooks/session?sessionId=…&limit=…`（默认 50，最大 200；
+  `cache-control: no-store`）读取当前会话列表。响应包含生命周期 `total`、
+  内存 `retained` 数、覆盖保留事件的 `counts`，以及最新在前的 `events`。该路由只在可选的
+  `connection` 服务存在时注册，所以 CLI profile 不受影响。分区在挂载期间每
+  2 秒轮询一次；没有事件或 `enabled: false` 时不渲染任何内容。轮询失败时保留
+  上次加载的列表并显示带“重试”的提示；首次加载失败则只显示该提示。
+
 ## 版本历史
+
+0.3.0 在会话面板中加入钩子事件分区，并增加每会话有界的 Hook 事件内存日志与
+需要认证的会话路由；hook 决策与配置保持不变。
 
 0.2.0 是破坏性配置迁移：配置从外部 JSON 文件改为 DSH 插件行 `config`，命令改由
 `ctx.shell` 执行；迁移步骤见 [DETAIL.md](DETAIL.md) 和
@@ -118,7 +147,7 @@ npm ci
 npm test
 ```
 
-29 个测试（7 hook-runner、19 event-handler、3 example）；命令 hook 的测试使用
+34 个测试（8 hook-runner、22 event-handler、3 example、1 client）；命令 hook 的测试使用
 `test/shell.mjs` 的 fake shell；CI 在 Node 22/24 上跑同一套命令。
 
 `npm publish` 会先运行 `npm run check:release` 和 `npm test`；CI 也运行同一项检查。DSH 的 `PreToolUse` 发布守卫（`examples/toolchain/release-guard.mjs`）只额外保护经过 DSH 的命令，终端直接执行 `npm publish` 仍依赖 npm 自身拦截。详见 [RELEASE.md](RELEASE.md)。
