@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-0.2.0-brightgreen)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.2.1-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A Host plugin for DeepSeek Harness (DSH) that implements Claude Code-shaped
@@ -199,6 +199,12 @@ npm test
 ```
 
 CI runs both commands on Node 22 and 24.
+
+`npm publish` runs `npm run check:release` and `npm test` before packing; CI
+runs the same checks. The DSH `PreToolUse` release guard in
+`examples/toolchain/release-guard.mjs` is an extra agent-side guard and does
+not cover commands run directly in a terminal. See
+[docs/RELEASE.md](docs/RELEASE.md).
 
 ## Versioning
 

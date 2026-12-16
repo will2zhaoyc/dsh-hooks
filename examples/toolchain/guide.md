@@ -19,6 +19,9 @@ It assumes:
 - `session-start.mjs` — adds a project note when `.mise.toml` is present.
 - `mise-bash-env.sh` — `BASH_ENV` script for non-interactive bash calls.
 - `toolchain-policy.md` — the policy text used as the inline `systemPrompt`.
+- `release-guard.mjs` — optional `PreToolUse` guard for `npm publish` in this
+  repository; it runs the repository's release check and tests before an agent
+  publishes.
 
 ## Install
 

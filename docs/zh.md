@@ -121,6 +121,8 @@ npm test
 29 个测试（7 hook-runner、19 event-handler、3 example）；命令 hook 的测试使用
 `test/shell.mjs` 的 fake shell；CI 在 Node 22/24 上跑同一套命令。
 
+`npm publish` 会先运行 `npm run check:release` 和 `npm test`；CI 也运行同一项检查。DSH 的 `PreToolUse` 发布守卫（`examples/toolchain/release-guard.mjs`）只额外保护经过 DSH 的命令，终端直接执行 `npm publish` 仍依赖 npm 自身拦截。详见 [RELEASE.md](RELEASE.md)。
+
 ## 许可证
 
 MIT，见 [LICENSE](../LICENSE)。
