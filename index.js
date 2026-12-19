@@ -576,6 +576,17 @@ function cwdOf(agent) {
   return agent?.session?.header?.cwd ?? process.cwd()
 }
 
+/**
+ * Resolve the subagent session cwd from the live Agent when one is available.
+ * `subagent/start` and `subagent/end` carry only ids, so the host process cwd
+ * would otherwise leak into the payload and `DSH_PROJECT_DIR`.
+ */
+function subagentCwd(ctx, info) {
+  const agents = typeof ctx?.get === 'function' ? ctx.get('agents') : undefined
+  const agent = agents?.get?.(info?.id) ?? agents?.get?.(info?.parentSessionId)
+  return cwdOf(agent)
+}
+
 function execCwd(exec) {
   const base = exec?.agent?.session?.header?.cwd ?? process.cwd()
   const workdir = exec?.arguments?.workdir
@@ -708,6 +719,10 @@ export function apply(ctx, config = {}) {
         runs.push(runEntry(result, 'error', result.stderr.trim()))
         continue
       }
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
       if (outputInvalid(result)) {
         runs.push(runEntry(result, 'error', result.stderr || 'invalid JSON output'))
         continue
@@ -781,6 +796,10 @@ export function apply(ctx, config = {}) {
         warn(`UserPromptSubmit hook blocked: ${reason}`)
         if (blockedReason === null) blockedReason = reason
         runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
         continue
       }
       const invalid = outputInvalid(result)
@@ -866,6 +885,11 @@ export function apply(ctx, config = {}) {
         const reason = result.stderr.trim() || `Blocked by PreToolUse hook for ${exec.name}`
         if (deny === null) deny = reason
         runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      if (result.code !== 0) {
+        warn(`PreToolUse hook failed for ${exec.name}: ${result.stderr.trim()}`)
+        runs.push(runEntry(result, 'error', result.stderr))
         continue
       }
       const invalid = outputInvalid(result)
@@ -989,6 +1013,10 @@ export function apply(ctx, config = {}) {
         runs.push(runEntry(hookResult, 'blocked', reason))
         continue
       }
+      if (hookResult.code !== 0) {
+        runs.push(runEntry(hookResult, 'error', hookResult.stderr))
+        continue
+      }
       const invalid = outputInvalid(hookResult)
       const output = invalid ? null : parseHookOutput(hookResult.stdout)
       if (invalid || (hookResult.code !== 0 && !output)) {
@@ -1084,6 +1112,10 @@ export function apply(ctx, config = {}) {
       if (result.code === 2) {
         // Claude Code does not read exit 2 as a PermissionRequest decision.
         runs.push(runEntry(result, 'error', result.stderr.trim() || 'exit 2 is not a PermissionRequest decision'))
+        continue
+      }
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
         continue
       }
       const invalid = outputInvalid(result)
@@ -1185,6 +1217,10 @@ export function apply(ctx, config = {}) {
         runs.push(runEntry(result, 'blocked', reason))
         continue
       }
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
       const invalid = outputInvalid(result)
       const output = invalid ? null : parseHookOutput(result.stdout)
       if (invalid || (result.code !== 0 && !output)) {
@@ -1224,7 +1260,7 @@ export function apply(ctx, config = {}) {
   // SubagentStart — DSH's `subagent/start` is emit-only, so this is an observer.
   ctx.on('subagent/start', (info) => {
     if (config?.enabled === false) return
-    const cwd = process.cwd()
+    const cwd = subagentCwd(ctx, info)
     const startedAt = Date.now()
     const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
     const payload = {
@@ -1262,7 +1298,7 @@ export function apply(ctx, config = {}) {
   // SubagentStop — DSH's event is emit-only, so this is an observer.
   ctx.on('subagent/end', (info) => {
     if (config?.enabled === false) return
-    const cwd = process.cwd()
+    const cwd = subagentCwd(ctx, info)
     const startedAt = Date.now()
     const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
     const payload = {

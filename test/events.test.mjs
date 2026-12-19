@@ -38,7 +38,17 @@ process.stdout.write(JSON.stringify({
 function logScript() {
   return `import { appendFileSync, readFileSync } from 'node:fs'
 const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
-appendFileSync(process.env.DSH_HOOKS_TEST_LOG, JSON.stringify(input) + '\\n')`
+appendFileSync(process.env.DSH_HOOKS_TEST_LOG, JSON.stringify({
+  ...input,
+  __env: {
+    DSH_HOOK_EVENT: process.env.DSH_HOOK_EVENT,
+    DSH_PROJECT_DIR: process.env.DSH_PROJECT_DIR,
+  },
+}) + '\\n')`
+}
+
+function exit1Script(json) {
+  return `process.stdout.write(${JSON.stringify(JSON.stringify(json))}); process.exit(1)`
 }
 
 function stopScript() {
@@ -66,7 +76,7 @@ function plainScript(text) {
   return `process.stdout.write(${JSON.stringify(`${text}\n`)})`
 }
 
-function createHarness(configOrFactory) {
+function createHarness(configOrFactory, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-events-'))
   const config = typeof configOrFactory === 'function' ? configOrFactory(dir) : configOrFactory
   const validatedConfig = Config(config ?? {})
@@ -108,6 +118,9 @@ function createHarness(configOrFactory) {
           promptSection = undefined
         }
       },
+    },
+    get(name) {
+      return name === 'agents' ? options.agents : undefined
     },
   }
 
@@ -288,6 +301,141 @@ test('PreToolUse matcher and non-blocking errors fail open', async (t) => {
     async () => ({ kind: 'allow' }),
   )
   assert.equal(result.kind, 'allow')
+})
+
+test('JSON stdout from a non-zero exit is ignored for decision hooks', async (t) => {
+  const pre = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [{
+        matcher: 'bash',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: 'NOPE',
+            },
+          })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => pre.dispose())
+  const preResult = await pre.invoke(
+    'tools/pre-execute',
+    makeExec('bash', {}, makeAgent(pre.dir).agent),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(preResult.kind, 'allow')
+
+  const post = createHarness((dir) => ({
+    hooks: {
+      PostToolUse: [{
+        matcher: 'bash',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({ decision: 'block', reason: 'NOPE' })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => post.dispose())
+  const postResult = await post.invoke(
+    'tools/post-execute',
+    makeExec('bash', {}, makeAgent(post.dir).agent),
+    { isError: false, content: [], value: null },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(postResult.kind, 'accept')
+
+  const permission = createHarness((dir) => ({
+    hooks: {
+      PermissionRequest: [{
+        matcher: 'bash',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({
+            hookSpecificOutput: {
+              hookEventName: 'PermissionRequest',
+              decision: { behavior: 'allow', message: 'NOPE' },
+            },
+          })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => permission.dispose())
+  let permissionNext = false
+  const outcome = await permission.invoke(
+    'approval/request',
+    { agent: makeAgent(permission.dir).agent, toolName: 'bash' },
+    async () => {
+      permissionNext = true
+      return 'unavailable'
+    },
+  )
+  assert.equal(outcome, 'unavailable')
+  assert.equal(permissionNext, true)
+
+  const prompt = createHarness((dir) => ({
+    hooks: {
+      UserPromptSubmit: [{
+        matcher: '*',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({ decision: 'block', reason: 'NOPE' })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => prompt.dispose())
+  const userMessage = {
+    id: 'u1',
+    role: 'user',
+    content: [{ type: 'text', text: 'hello' }],
+    source: { kind: 'user' },
+  }
+  const entered = await prompt.invoke(
+    'agent/pre-step',
+    { agent: makeAgent(prompt.dir).agent, messages: [userMessage], turn: 1, step: 1 },
+    async () => ({ kind: 'enter', messages: [userMessage] }),
+  )
+  assert.equal(entered.kind, 'enter')
+
+  const start = createHarness((dir) => ({
+    hooks: {
+      SessionStart: [{
+        matcher: '*',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({
+            hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'NOPE' },
+          })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => start.dispose())
+  const startAgent = makeAgent(start.dir)
+  await start.invoke('agent/created', { agent: startAgent.agent, source: 'startup' })
+  assert.equal(startAgent.injected.length, 0)
+
+  const stop = createHarness((dir) => ({
+    hooks: {
+      Stop: [{
+        matcher: '*',
+        hooks: [{
+          type: 'command',
+          command: writeScript(dir, 'exit1.mjs', exit1Script({ decision: 'block', reason: 'NOPE' })),
+        }],
+      }],
+    },
+  }))
+  t.after(() => stop.dispose())
+  const stopAgent = makeAgent(stop.dir)
+  await stop.invoke('agent/turn-stopping', { agent: stopAgent.agent, turn: 1 })
+  assert.equal(stopAgent.steered.length, 0)
 })
 
 test('PreToolUse timeout fails open', async (t) => {
@@ -1220,6 +1368,8 @@ test('PermissionRequest hook can deny, and non-decisions delegate to the UI answ
 })
 
 test('SubagentStart is observed with child identity and provider', async (t) => {
+  const childCwd = mkdtempSync(join(tmpdir(), 'dsh-hooks-subagent-cwd-'))
+  t.after(() => rmSync(childCwd, { recursive: true, force: true }))
   const log = join(tmpdir(), `dsh-hooks-subagent-start-${process.pid}-${Date.now()}.log`)
   process.env.DSH_HOOKS_TEST_LOG = log
   t.after(() => {
@@ -1231,13 +1381,20 @@ test('SubagentStart is observed with child identity and provider', async (t) => 
     }
   })
 
-  const h = createHarness((dir) => ({
-    hooks: {
-      SubagentStart: [
-        { matcher: 'worker', hooks: [{ type: 'command', command: writeScript(dir, 'log.mjs', logScript()) }] },
-      ],
+  const h = createHarness(
+    (dir) => ({
+      hooks: {
+        SubagentStart: [
+          { matcher: 'worker', hooks: [{ type: 'command', command: writeScript(dir, 'log.mjs', logScript()) }] },
+        ],
+      },
+    }),
+    {
+      agents: {
+        get: (id) => id === 'child-2' ? { session: { header: { cwd: childCwd } } } : undefined,
+      },
     },
-  }))
+  )
   t.after(() => h.dispose())
 
   await h.invoke('subagent/start', {
@@ -1256,6 +1413,8 @@ test('SubagentStart is observed with child identity and provider', async (t) => 
   assert.equal(entry.parent_session_id, 'parent-2')
   assert.equal(entry.agent_type, 'worker')
   assert.equal(entry.run_id, 'run-2')
+  assert.equal(entry.cwd, childCwd)
+  assert.equal(entry.__env.DSH_PROJECT_DIR, childCwd)
 
   const events = await waitForSessionEvents(h, 'child-2', (body) => body.total === 1)
   assert.equal(events.body.events[0].event, 'SubagentStart')

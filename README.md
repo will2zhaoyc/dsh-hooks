@@ -19,12 +19,12 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.4.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; the 0.4.0
-changes were checked against the DSH `0.3.0-rc.4` event API (`approval/request`,
-`tools/post-execute`, `subagent/start`, `session/event`), while the last full
-live pass remains 0.1.1 on `0.3.0-rc.3`. The engine has 50 automated tests (12
-hook-runner, 34 event-handler, 3 toolchain example, 1 client module); 0.1.1
-also recorded 7 live event paths.
+Current version: **0.4.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`. The 0.4.0
+engine was checked against the DSH `0.3.0-rc.4` event API (`approval/request`,
+`tools/post-execute`, `subagent/start`, `session/event`) and live-tested on
+it. The engine has 51 automated tests (12 hook-runner, 35 event-handler, 3
+toolchain example, 1 client module). See [VERIFICATION.md](docs/VERIFICATION.md)
+for the 0.4.0 live pass and its limits.
 See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
@@ -260,13 +260,14 @@ npm ci
 npm test
 ```
 
-50 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
+51 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
 command hooks, timeout, `once` tracking, environment, hook labels, and
-injected-shell routing), 34 event-handler cases (including parallel execution,
+injected-shell routing), 35 event-handler cases (including parallel execution,
 `onFailure`, `async`, plain-text context, `PostToolUseFailure`,
-`PermissionRequest`, `SubagentStart`, the bounded event log, its session route,
-and live-session outcomes), 3 toolchain example tests, and 1 client-module
-test. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
+`PermissionRequest`, `SubagentStart`, non-zero exit handling, the bounded
+event log, its session route, and live-session outcomes), 3 toolchain example
+tests, and 1 client-module test. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and
+[ISSUES.md](docs/ISSUES.md).
 
 ## Development
 
@@ -295,7 +296,8 @@ not cover commands run directly in a terminal. See
   success; failures use `PostToolUseFailure` when configured, otherwise fall
   back to `PostToolUse`. `PreCompact` matcher now matches the trigger and
   `SubagentStart` / `SubagentStop` match the provider. Tests grew from 34 to
-  50.
+  51. Live testing on DSH `0.3.0-rc.4` also fixed JSON stdout being honored
+  on non-zero exits and the subagent cwd environment.
 - `0.3.0` adds the Session panel **Hook events** section, a bounded per-Session
   in-memory hook event log, and its authenticated
   `GET /api/dsh-hooks/session` route. Hook decisions and Config are unchanged;

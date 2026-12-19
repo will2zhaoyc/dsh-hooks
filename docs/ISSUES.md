@@ -11,6 +11,8 @@ Version: `0.4.0`
 | BUG-8 | medium | `PermissionRequest` was not wired | registered on `approval/request` with `prepend`; hook allow/deny claims the request before the UI answerer; cached `tool_input` from `PreToolUse` fills the missing argument |
 | BUG-9 | low | Invalid JSON stdout (`{…` that fails to parse) on `PostToolUse` was treated as a plain-text allow | invalid JSON is now a non-blocking error (or blocks with `onFailure:"block"`) |
 | BUG-10 | low | Hooks ran strictly sequentially; duplicate handlers ran repeatedly; `onFailure`/`once`/`async` were unsupported | parallel execution with dedupe, `deny > ask > allow` aggregation, and the three handler fields |
+| BUG-11 | medium | A structured decision printed on a non-zero hook exit (other than `2`) was still honored, although non-zero exits are non-blocking errors whose stdout is ignored | decision hooks treat the run as an error and ignore stdout before parsing JSON; a non-zero exit with a `deny` JSON payload now fails open |
+| BUG-12 | medium | `SubagentStart` / `SubagentStop` used the Host process cwd for the payload and `DSH_PROJECT_DIR`; live payload showed the profile dir instead of the Session cwd | resolve the child Agent via `ctx.get('agents')` (falling back to the parent Agent) before reading its Session header cwd |
 
 ## Fixed in 0.1.x (historical)
 
@@ -24,13 +26,14 @@ Version: `0.4.0`
 
 ## Test coverage added
 
-- 50 automated tests: 12 hook-runner, 34 event-handler, 3 toolchain example,
+- 51 automated tests: 12 hook-runner, 35 event-handler, 3 toolchain example,
   and 1 client-module test.
 - 0.4.0 adds coverage for parallel execution and precedence, dedupe, config
   warnings, `once`, `onFailure:"block"`, `async` background runs, DSH hook env
   vars, plain-text context, `PostToolUseFailure` + fallback, `PostToolUse`
   waterfall merge, `PermissionRequest` allow/deny/delegate + cached
-  `tool_input` + `prepend`, and `SubagentStart`.
+  `tool_input` + `prepend`, `SubagentStart` + its Session cwd, and JSON
+  stdout ignored on non-zero exits.
 - Earlier coverage: allow/deny/ask, context injection, exit codes, timeouts,
   Stop steering and `stop_hook_active`, loop guard, observer payloads, native
   DSH Config schema/defaults, `env`/`systemPrompt`, disposal cleanup, the
@@ -39,9 +42,15 @@ Version: `0.4.0`
   dictionaries.
 - Live checks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
   `PostToolUse`, `Stop`, `SubagentStop`, and `SessionEnd` (recorded on 0.1.1).
-  0.4.0's new wiring is unit-tested and API-checked against installed DSH
-  `0.3.0-rc.4`; a live pass for `PermissionRequest`, `PostToolUseFailure`, and
-  `SubagentStart` is still pending.
+  The 0.4.0 live pass on installed DSH `0.3.0-rc.4` additionally exercised
+  `PermissionRequest` (allow/deny), `PostToolUseFailure` and its fallback,
+  `SubagentStart`, `once` / `async` / `onFailure: "block"`, `PostToolUse`
+  context, and the hook environment; see
+  [VERIFICATION.md](VERIFICATION.md) for the results and remaining limits.
+  A later pass with Computer Use also verified the rendered Session panel and
+  async completion row, the `PermissionRequest` no-decision UI fallback,
+  plain-text `SessionStart` / `UserPromptSubmit` context, manual `PreCompact`,
+  and `Notification` from a real `agent/error`.
 
 ## Known gaps (not bugs in the engine)
 
@@ -64,8 +73,9 @@ Version: `0.4.0`
   POSIX shell on macOS/Ubuntu, Windows is not tested.
 - `UserPromptSubmit` blocking rejects the step; the hook's stderr is logged but
   has no direct chat-message surface.
-- `PreCompact` and `Notification` are unit-tested only; no deterministic live
-  trigger was used.
+- `PermissionRequest` exit-2 delegation and the `PreCompact` automatic trigger
+  are unit-tested only; live checks covered exit-0 no-decision and manual
+  `/compact`.
 - The Session panel hook event list is a bounded in-memory Host view (200
   events per Session, 100 Sessions, LRU). It is cleared on Host restart and is
   not a durable audit log or part of the Session log. It stores clipped

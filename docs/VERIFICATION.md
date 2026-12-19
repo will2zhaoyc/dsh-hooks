@@ -6,38 +6,98 @@ Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
 
-## 0.4.0 引擎升级（未实机运行）
+## 0.4.0 引擎升级（实机验证）
 
-Checked against the installed DSH `0.3.0-rc.4` source extracted from the app
-bundle (`dsh-cordis-host-runner/src/api-catalog.ts`, `dsh-tools/src/contracts.ts`,
-`dsh-user-approval/src/index.ts`, `dsh-subagent/src/types.ts`). No DSH process
-was restarted and no live session was run for this release.
+Running DSH: `0.3.0-rc.4` (`Runtime.getVersion`), profile `desktop`, bundle
+linked to this checkout. The 0.4.0 event API was checked against the installed
+DSH source (`dsh-cordis-host-runner/src/api-catalog.ts`,
+`dsh-tools/src/contracts.ts`, `dsh-tools/src/pipeline.ts`,
+`dsh-user-approval/src/index.ts`, `dsh-subagent/src/types.ts`).
 
 | Check | Result |
 |---|---|
 | Syntax | `node --check index.js` and `node --check client.js` pass |
-| Unit suite | 50 tests, 50 pass (12 hook-runner, 34 event-handler, 3 toolchain example, 1 client module) |
+| Unit suite | 51 tests, 51 pass (12 hook-runner, 35 event-handler, 3 toolchain example, 1 client module) |
 | `approval/request` shape | waterfall `(req, next)` → `ApprovalOutcome` (`'allowed-once'` / `'rejected'`); `req` has `agent`, `toolName`, `callId`, `reason`, no arguments; listener registered with `{ prepend: true }` |
 | `tools/post-execute` shape | waterfall `(exec, result, next)` → `PostToolDecision`; result has `isError`, `content`, `value`, `error.message`; contexts merge with `decision.additionalContexts` |
 | `subagent/start` shape | emit-only with `id`, `parentSessionId`, `runId`, `provider`, `local` |
 | `session/event` `compaction/start` | data has `compactionId` and optional `sourceCommandId`; used to derive `manual` / `auto` trigger matcher |
-| Release check | `npm run check:release` still requires a clean working tree before publishing |
+| Release preflight | `npm run check:release` passes on a clean copy of the final working tree; the real tree still needs to be committed before publishing |
 
-### Pending live checks for 0.4.0
+### Defects found during this live pass
 
-- `PermissionRequest`: trigger a tool `ask`, confirm an allow hook returns
-  without the approval dialog and a deny hook rejects with `HOOK_DENIED`-style
-  tool feedback; confirm no-decision falls back to the UI.
-- `PostToolUseFailure`: run a failing bash command with both `PostToolUse` and
-  `PostToolUseFailure` hooks and confirm only the failure hook fires and sees
-  `error`.
-- `SubagentStart`: launch a child subagent and confirm the observer payload has
-  child `session_id`, `parent_session_id`, `run_id`, and `provider`.
-- `async: true` / `once: true`: confirm the Session panel records the async
-  completion row after the action and that a `once` hook disappears after its
-  first run in a Session.
-- `onFailure: "block"`: point `PreToolUse` at a timed-out or exit-1 script and
-  confirm the tool is denied.
+Two code defects were found and fixed in `index.js`; each has a regression test
+in `test/events.test.mjs`.
+
+- **BUG-11 (non-blocking exit ignored JSON stdout).** `PreToolUse` (and the
+  other decision hooks) honored a structured decision printed on exit `1`,
+  although the README and Claude Code treat every exit other than `0` / `2`
+  as a non-blocking error whose stdout is ignored. Live reproduction: a
+  `PreToolUse` probe that printed a `deny` decision and exited `1` blocked the
+  tool. The engine now returns an `error` run and ignores stdout for non-zero
+  exits before parsing JSON; after reload the same probe let the tool run.
+- **BUG-12 (subagent cwd).** `SubagentStart` and `SubagentStop` used the Host
+  process cwd for `cwd` and `DSH_PROJECT_DIR`. Live `SubagentStart` showed
+  `/Users/leo/.dsh/profiles/desktop` while the child session header cwd was
+  `/Users/leo/Documents/deepseek-harness/plugins`. The handler now resolves the
+  live child Agent (falling back to the parent Agent) through
+  `ctx.get('agents')`; the re-run payload and env both showed the Session cwd.
+
+### Live checks
+
+The existing profile config was backed up, temporary probe hooks were added to
+the `dsh-hooks` Config, and `plugin_manager set_plugin` on
+`include:dsh-hooks` was used to recompose the source and Config
+(`application: applied`, `warnings: []`). Probe payloads and hook environment
+were recorded to a temporary log. The original Config was restored afterwards
+(sha256 equal to the backup), reloaded, and the toolchain guard still denied a
+forbidden `brew install`.
+
+| Check | Result |
+|---|---|
+| Runtime Config | `Config.listConfigs` lists `include:dsh-hooks` with `patchId: dsh-hooks`, `status: schema` |
+| Client slot | `Slots.listSubTree` on `conversation.session.panel.section` lists the `dsh-hooks` occupant at `order: 120`, `active: true` |
+| `PermissionRequest` allow | A `PreToolUse` hook asked for a bash call; `approval/request` delivered `PermissionRequest` with the same `tool_use_id`, `reason`, and cached `tool_input.command`; returning `allow` produced `approval/decided` `allowed-once` 67 ms later, the dialog never appeared, and the bash command executed |
+| `PermissionRequest` deny | Returning `deny` produced `approval/decided` `rejected` in about 60 ms; the bash command did not run (marker file absent). DSH maps the outcome to an `ApprovalError` with code `APPROVAL_REJECTED` and text `the user rejected tool "bash"`; the hook message is recorded in the hook event log but DSH's `ApprovalOutcome` cannot carry it to the tool feedback |
+| `PostToolUseFailure` | A `read` of a missing file produced `PostToolUseFailure` with `error` text, `is_interrupt: false`, and `tool_response.isError: true`; no `PostToolUse` row fired for that call |
+| `PostToolUse` / fallback | A successful `read` fired only `PostToolUse`. A bash call rejected by argument validation (`isError: true`) fired `PostToolUse` when no `PostToolUseFailure` hook matched, with `tool_response.isError: true` |
+| `SubagentStart` | A `subagent` spawn delivered `session_id` = `agent_id` = child id, `parent_session_id` = this Session, `provider` / `agent_type` = `spawn`, `run_id`, `local: true`; after BUG-12 the payload `cwd` and `DSH_PROJECT_DIR` equal the child Session cwd |
+| `once: true` | With `once: true` on a `PreToolUse` bash hook, the probe log recorded one hit across the Session's many bash calls (one per plugin instance; a reload creates a new once tracker) |
+| `async: true` | A `PreToolUse` async hook logged its start, the bash tool logged its own start 88 ms later, and the hook logged completion about 4.0 s after that: the tool did not wait. The rendered completion row was verified in the additional live pass below |
+| `onFailure: "block"` | A `PreToolUse` hook exiting `1` with stderr denied the bash call with `Error: LIVE_ONFAIL_BLOCK_REASON_040`; the Session log has `error.name: HookDeniedError`, `error.code: HOOK_DENIED`, and the marker file was not created |
+| `PostToolUse` context | A hook returning `hookSpecificOutput.additionalContext` on a bash call delivered `LIVE_HOOK_CONTEXT_MARKER_040` into the next model step (the notice-shaped message arrived after the tool result) |
+| Hook environment | `DSH_HOOKS=1`, `DSH_HOOK_EVENT`, `DSH_HOOK_SESSION_ID`, and `DSH_PROJECT_DIR` were present and correct for `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, and (after BUG-12) `SubagentStart` |
+| Restore | Config sha256 equals the backup; no probe log line was added after reload; `brew install --dry-run node` was still denied by `toolchain-guard` |
+
+### Additional live pass (2026-12-19, later in the same session)
+
+After a DSH Desktop restart, Computer Use had accessibility and screen
+recording permission, so the items that were only unit-tested above were
+exercised in the running app. The profile was backed up again, temporary
+hooks were added to `dsh-hooks` Config, and the config was restored to the
+same sha256 afterwards.
+
+| Check | Result |
+|---|---|
+| Rendered Session panel | Opened the Session panel with the accessible button. The `钩子事件` region rendered `57 次事件 · 2 次确认请求 · 25 次异常` (the exceptions were probe runs before the probe log path was fixed, below), newest-first rows `PreToolUse · bash 已记录 · probe.mjs` and `已放行 · 4 个钩子`, and an expanded row showing `时间：2026/12/19 21:18:02 · 耗时：3.1s` plus `已记录 · probe.mjs · 3.1s` |
+| `async: true` completion row | The separate `已记录 · probe.mjs` row appeared for the same bash call as the synchronous `已放行 · 4 个钩子` row (the screenshot/tree was read after the panel's 2 s poll window); expanding it showed the 3.1 s async run |
+| `PermissionRequest` no decision → UI | In a temporary session (`session-8e918282…`): `PreToolUse` returned `ask`, the `PermissionRequest` probe exited 0 with no stdout, DSH showed `等待审批` / `审批详情` with `拒绝` and `允许一次`; clicking `允许一次` executed `echo HOOKS_UI_ASK_TEST_2` and returned the marker. The session log has `approval/asked` reason `HOOKS_UI_ASK_TEST` → `approval/decided` `allowed-once` |
+| `SessionStart` plain-text | A new session showed `SessionStart · startup 已注入上下文 · HOOKS_START_TEXT_MARKER` before the first reply; the probe log recorded `start-text` with `source: startup`; the child-session log contained the marker |
+| `UserPromptSubmit` plain-text | In the same new session the next prompt (whose text did not contain the marker) produced `UserPromptSubmit 已注入上下文 · HOOKS_PROMPT_TEXT_MARKER`; the probe log recorded `prompt-text` and the injected message appeared in the transcript |
+| `PreCompact` | Temporarily enabled `compaction-basic` and `command-compact`; `/compact` returned `已压缩 30 条历史记录（约 24847 tokens）`. The probe received `PreCompact` with `trigger: "manual"`, `compaction_id` and `source_command_id`; the Session log has the matching `compaction/start` / `compaction/end` pair |
+| `Notification` | Temporarily set the default model to a nonexistent id and reloaded; a new session's message failed with `本轮运行失败` and the provider's model-name error. The probe received `Notification` with that `message`, `session_id`, `cwd`, `turn`, `step` |
+| Restore | The `cordis.patch.yml` sha256 equals the backup; probe records stop at 21:21:36; compaction plugins and the default model were restored; the two temporary sessions (`复述 Hook 注入的文本`, `HOOKS_START_TEXT_MARKER`) were archived |
+
+The first probe log path was under `~/.dsh`, which the DSH shell sandbox rejected
+with `EPERM` (hook commands inherit the session's workspace-write policy). The
+probe was changed to write its log under `/tmp`, after which all rows above
+passed; this is a test-setup caveat, not an engine defect.
+
+Remaining limits: `PermissionRequest` exit-2 delegation and `PreCompact`'s
+automatic trigger remain unit-tested only (manual `/compact` was live-tested);
+`updatedInput` remains unsupported by DSH. `once` state is in-memory, so a
+plugin reload starts a new tracker. The authenticated event route was not
+called directly; the rendered panel exercised it through the client.
 
 ## 0.3.0 会话面板钩子事件
 
@@ -120,7 +180,7 @@ npm ci
 npm test
 ```
 
-Result: 50 tests, 50 pass, 0 fail: 12 hook-runner, 34 event-handler, 3
+Result: 51 tests, 51 pass, 0 fail: 12 hook-runner, 35 event-handler, 3
 toolchain-example tests, and 1 client-module test. Coverage includes matchers,
 hook flattening/dedupe/config warnings, `once` tracking,
 JSON/decision parsing, command-hook stdin/stdout, exit codes, timeout killing,
@@ -128,7 +188,8 @@ routing through the injected shell service, DSH hook environment variables,
 `onFailure:"block"`, parallel execution and precedence, `async` background
 hooks, plain-text context, `PostToolUseFailure` and its fallback,
 `PostToolUse` waterfall merging, `PermissionRequest` (allow/deny/delegate,
-cached `tool_input`, `prepend`), `SubagentStart`, native Config
+cached `tool_input`, `prepend`), `SubagentStart` (including its session cwd),
+ignored JSON stdout on non-zero exits, native Config
 defaults/schema, `env`/`systemPrompt`, disposal cleanup, the bounded event
 log, the session events route, and SessionStart/SubagentStop recording. See
 [TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).

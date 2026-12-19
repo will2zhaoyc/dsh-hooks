@@ -41,6 +41,12 @@
   `PreCompact` matchers match the trigger (`manual` / `auto`).
 - Notice-form hook messages carry a `summary`, matching DSH's notice source
   shape.
+- Non-zero hook exits (other than `2`) are non-blocking errors: their stdout
+  JSON is no longer honored as a decision (for example an exit `1` `deny`
+  fails open instead of blocking the tool).
+- `SubagentStart` / `SubagentStop` use the Session cwd (resolved from the
+  live child or parent Agent) for `cwd` and `DSH_PROJECT_DIR` instead of the
+  Host process cwd.
 
 ### Changed
 
@@ -49,9 +55,12 @@
   fallback. `Stop` and `SubagentStop` ignore `onFailure`, matching Claude Code.
 - Async hooks default to the 600-second timeout cap unless `timeout` /
   `timeoutMs` is set; interactive hooks keep the 10-second default.
-- Tests grew from 34 to 50 (12 hook-runner, 34 event-handler, 3 toolchain
-  example, 1 client module). Verified against the DSH `0.3.0-rc.4` event API;
-  no new live-session run was recorded in this release.
+- Tests grew from 34 to 51 (12 hook-runner, 35 event-handler, 3 toolchain
+  example, 1 client module). Verified against the DSH `0.3.0-rc.4` event API
+  and live-tested on it (`PermissionRequest` allow/deny and UI fallback,
+  `PostToolUseFailure`, `SubagentStart`, `once` / `async` / `onFailure`,
+  `PostToolUse` context, the rendered Session panel, plain-text `SessionStart`
+  / `UserPromptSubmit`, manual `PreCompact`, and `Notification`).
 
 ## [0.3.0] - 2026-12-16
 

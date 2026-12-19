@@ -10,9 +10,9 @@
 
 当前版本：**0.4.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`；0.4.0 的新增接线按本机
 `0.3.0-rc.4` 的 DSH 事件 API（`approval/request`、`tools/post-execute`、
-`subagent/start`、`session/event`）核对，最近一次完整实机验证仍是 0.1.1 在
-`0.3.0-rc.3` 上。50 个自动化测试（12 hook-runner、34 event-handler、3 example、1 client）
-与 7 条真实事件路径（0.1.1 记录）；见
+`subagent/start`、`session/event`）核对，并在该版本上完成实机验证。51 个
+自动化测试（12 hook-runner、35 event-handler、3 example、1 client）；0.4.0
+实机结果与限制见 [VERIFICATION.md](VERIFICATION.md)；见
 [TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
 [CHANGELOG.md](../CHANGELOG.md)。
 
@@ -160,7 +160,9 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 `once` / `async` / `onFailure` 字段、DSH hook 环境变量、`SessionStart` /
 `UserPromptSubmit` 纯文本上下文、`PostToolUseFailure`、接入 `approval/request` 的
 `PermissionRequest`（带缓存的 `tool_input`）、`SubagentStart`，并修复 `PostToolUse`
-注入 context 时跳过下游 `tools/post-execute` 决策的问题。测试从 34 个增至 50 个。
+注入 context 时跳过下游 `tools/post-execute` 决策的问题。测试从 34 个增至 51 个。
+DSH `0.3.0-rc.4` 实机测试还修复了非零退出仍采信 JSON 输出、以及 subagent 使用
+Host process cwd 的问题。
 已知边界不变：`updatedInput` 仍无法改写；`SubagentStart` / `SubagentStop` /
 `PreCompact` / `SessionEnd` / `Notification` 只能观察。
 
