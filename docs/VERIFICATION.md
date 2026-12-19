@@ -1,10 +1,48 @@
 # Verification
 
 Date: 2026-12-19 (Asia/Shanghai)
-Version: `0.4.0`
-Profile: `desktop`
+Version: `0.5.0`
+Profile: `desktop` (historical live passes below; 0.5.0 live pass pending)
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
+
+## 0.5.0 待真机实测（本轮未做实机验证）
+
+This round implemented the 0.5.0 changes and ran only static and automated
+checks. No DSH Desktop live pass has been run for 0.5.0 yet; the handoff
+checklist for the live tester is in
+[HANDOFF-0.5.0.md](HANDOFF-0.5.0.md). The 0.4.0 and earlier sections below are
+historical records for those releases.
+
+| Check | Result |
+|---|---|
+| Syntax | `node --check index.js`, `node --check client.js`, `node --check lib/audit-log.js` pass |
+| Unit suite | `npm test`: 78 tests, 78 pass (12 hook-runner, 43 event-handler, 12 audit module, 8 client module, 3 toolchain example) |
+| DSH API check | Read from installed DSH `0.3.0-rc.4` source: `PostToolDecision` accepts `content` (cannot be combined with `value`); `approval/request` payload and `user-questions/request` waterfall shape; `agent/status` `{agent, status}`; `agent/error` payload; `plugins.row.config` key and props; `configForms` snapshot `{status, value, revision, writable}` and `mutate(ops, expectedRevision)`; `.volatile()` cosmokit refs; `connection.fetch.register` streamed response and `request.signal`; DSH `connection.fetch` `$events` whitelist is build-time fixed, so SSE uses an exact route |
+| Release preflight | `npm run check:release` passes on a clean worktree of the final commit (main worktree carries the untracked local `AGENTS.md`) |
+| Live checks for 0.5.0 config page, validation route, output replacement, four Notification sources, SSE stream, and audit log | ⏳ pending handoff live test |
+
+### 0.5.0 unchecked live assumptions
+
+These were verified against the DSH `0.3.0-rc.4` source or unit tests, not a
+running Desktop app:
+
+- The `plugins.row.config` slot receives `{ settings, view, t }` through
+  `inject: () => ({ settings: scope.configForms.get('dsh-hooks') })` and the
+  `dsh.client.inject` package list loads plugin-manager/settings first.
+- Saving via `settings.mutate` writes the profile YAML and live `.volatile()`
+  fields update the running plugin handlers without a reload/reinstall.
+- DSH's HTTP bridge streams `text/event-stream` from an exact route without
+  buffering/compression, delivers client aborts to `request.signal`, and the
+  browser fetch stream stays alive across the bridge.
+- Real `tools/post-execute` consumers accept the returned `content` blocks and
+  behave correctly when `value` is dropped on replacement.
+- `user-questions/request` listeners at the plugin root receive requests for
+  all sessions, and `agent/status` idle/running transitions cancel timers as
+  expected.
+- Runtime audit writes land in `~/.dsh/state/dsh-hooks/audit` (or configured
+  path) with `0700`/`0600` permissions and the authenticated audit route reads
+  them back.
 
 ## 0.4.0 引擎升级（实机验证）
 

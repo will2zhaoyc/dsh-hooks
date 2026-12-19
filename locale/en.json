@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH hooks",
-    "description": "A DeepSeek Harness Host plugin with Claude Code-compatible hooks configured in its DSH Config, plus a Session panel view of this Session's hook events.",
+    "description": "A DeepSeek Harness Host plugin with Claude Code-compatible hooks configured in its DSH Config, a Plugins-page config form with inline validation, live Session panel hook events, notifications, and an optional audit log.",
     "detail": "docs/DETAIL.md"
   }
 }

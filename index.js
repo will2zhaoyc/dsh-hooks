@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, resolve } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
+import { createAuditLog } from './lib/audit-log.js'
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 600_000
@@ -11,23 +12,89 @@ const MAX_TRACKED_SESSIONS = 100
 const MAX_TRACKED_CALLS = 200
 const MAX_ONCE_SESSIONS = 200
 const MAX_STORED_TEXT = 400
+const MAX_REPLACEMENT_BLOCKS = 64
+const DEFAULT_AUDIT_MAX_FILE_BYTES = 10 * 1024 * 1024
+const DEFAULT_AUDIT_MAX_TOTAL_BYTES = 100 * 1024 * 1024
+const STREAM_HEARTBEAT_MS = 20_000
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write')
 const HOOK_OUTCOMES = new Set([
   'allowed',
   'blocked',
   'asked',
   'context',
+  'replaced',
   'timeout',
   'error',
   'observed',
 ])
+const KNOWN_HOOK_EVENTS = new Set([
+  'SessionStart',
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+  'Stop',
+  'SubagentStart',
+  'SubagentStop',
+  'PreCompact',
+  'SessionEnd',
+  'Notification',
+])
 
 export const Config = Schema.object({
-  enabled: Schema.boolean().default(true),
-  hooks: Schema.dict(Schema.array(Schema.any())).default({}),
-  env: Schema.dict(Schema.string()).default({}),
-  systemPrompt: Schema.string().default(''),
-  systemPromptOrder: Schema.number().default(995),
+  enabled: Schema.boolean().default(true)
+    .description('Set false to skip hooks, env, systemPrompt, notifications, and the event panel.')
+    .volatile(),
+  hooks: Schema.dict(Schema.array(Schema.any())).default({})
+    .description('Claude Code-shaped hooks keyed by hook event name.')
+    .volatile(),
+  env: Schema.dict(Schema.string()).default({})
+    .description('Extra environment variables written only when the Host has not set them; restored on dispose.'),
+  systemPrompt: Schema.string().default('')
+    .description('Inline always-on system prompt text; empty adds no section.')
+    .volatile(),
+  systemPromptOrder: Schema.number().default(995)
+    .description('Order of the inline systemPrompt section.'),
+  idleNotification: Schema.object({
+    enabled: Schema.boolean().default(false),
+    delaySeconds: Schema.number().default(60),
+  }).default({})
+    .description('Emit Notification (notification_type "idle_prompt") after the agent stays idle for delaySeconds.'),
+  audit: Schema.object({
+    enabled: Schema.boolean().default(false),
+    path: Schema.string().default(''),
+    retentionDays: Schema.number().default(30),
+    maxFileBytes: Schema.number().default(DEFAULT_AUDIT_MAX_FILE_BYTES),
+    maxTotalBytes: Schema.number().default(DEFAULT_AUDIT_MAX_TOTAL_BYTES),
+    includeReason: Schema.boolean().default(true),
+  }).default({})
+    .description('Opt-in persistent JSONL audit log for hook events under the DSH state directory.'),
 })
+
+/** DSH config editor volatile fields pass live references; read their current value. */
+function configValue(value) {
+  if (
+    value
+    && typeof value === 'object'
+    && typeof value.get === 'function'
+    && Object.prototype.hasOwnProperty.call(value, VOLATILE_WRITE)
+  ) return value.get()
+  return value
+}
+
+function configEnabled(config) {
+  return configValue(config?.enabled) !== false
+}
+
+function configHooks(config) {
+  return configValue(config?.hooks)
+}
+
+function configSystemPrompt(config) {
+  const value = configValue(config?.systemPrompt)
+  return typeof value === 'string' ? value : ''
+}
 
 /** Expand only a leading `~`; leave all other values untouched. */
 function expandHome(value) {
@@ -61,7 +128,7 @@ function hookIdentity(hook) {
 
 /** Flatten the matching command hooks for one event, dropping duplicate handlers. */
 export function hookCommandsFor(config, event, matchValue) {
-  const entries = config?.hooks?.[event]
+  const entries = configHooks(config)?.[event]
   if (!Array.isArray(entries)) return []
   const commands = []
   const seen = new Set()
@@ -80,53 +147,116 @@ export function hookCommandsFor(config, event, matchValue) {
   return commands
 }
 
-/** Human-readable warnings for malformed hook configuration entries. */
-export function hookConfigWarnings(config) {
-  const warnings = []
-  const hooks = config?.hooks
-  if (hooks === undefined || hooks === null) return warnings
+/**
+ * Structured warnings/errors for a hooks object. Paths point at the offending
+ * entry so configuration pages can show inline hints.
+ */
+export function collectHookHints(hooks) {
+  const hints = []
+  if (hooks === undefined) return hints
+  if (hooks === null) {
+    hints.push({ path: 'config.hooks', message: 'must be an object keyed by event name', severity: 'error' })
+    return hints
+  }
   if (typeof hooks !== 'object' || Array.isArray(hooks)) {
-    warnings.push('config.hooks must be an object keyed by event name')
-    return warnings
+    hints.push({ path: 'config.hooks', message: 'must be an object keyed by event name', severity: 'error' })
+    return hints
   }
   for (const [event, entries] of Object.entries(hooks)) {
+    if (!KNOWN_HOOK_EVENTS.has(event)) {
+      hints.push({ path: `hooks.${event}`, message: 'is not a known hook event', severity: 'warning' })
+    }
     if (!Array.isArray(entries)) {
-      warnings.push(`hooks.${event} must be an array of matcher groups`)
+      hints.push({ path: `hooks.${event}`, message: 'must be an array of matcher groups', severity: 'error' })
       continue
     }
+    const seen = new Set()
     entries.forEach((entry, index) => {
+      const where = `hooks.${event}[${index}]`
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        warnings.push(`hooks.${event}[${index}] must be an object with matcher and hooks`)
+        hints.push({ path: where, message: 'must be an object with matcher and hooks', severity: 'error' })
         return
       }
-      if (typeof entry.matcher === 'string' && entry.matcher !== '' && entry.matcher !== '*') {
+      if (entry.matcher !== undefined && typeof entry.matcher !== 'string') {
+        hints.push({ path: `${where}.matcher`, message: 'must be a string', severity: 'error' })
+      } else if (typeof entry.matcher === 'string' && entry.matcher !== '' && entry.matcher !== '*') {
         try {
           new RegExp(entry.matcher)
         } catch {
-          warnings.push(`hooks.${event}[${index}].matcher is not a valid regular expression`)
+          hints.push({ path: `${where}.matcher`, message: 'is not a valid regular expression', severity: 'error' })
         }
       }
       if (!Array.isArray(entry.hooks)) {
-        warnings.push(`hooks.${event}[${index}].hooks must be an array`)
+        hints.push({ path: `${where}.hooks`, message: 'must be an array', severity: 'error' })
         return
       }
       entry.hooks.forEach((hook, hookIndex) => {
-        const where = `hooks.${event}[${index}].hooks[${hookIndex}]`
+        const at = `${where}.hooks[${hookIndex}]`
         if (!hook || typeof hook !== 'object' || Array.isArray(hook)) {
-          warnings.push(`${where} must be an object`)
+          hints.push({ path: at, message: 'must be an object', severity: 'error' })
           return
         }
         if (hook.type !== 'command') {
-          warnings.push(`${where}.type "${String(hook.type)}" is not supported; only "command" runs`)
+          hints.push({
+            path: `${at}.type`,
+            message: `type "${String(hook.type)}" is not supported; only "command" runs`,
+            severity: 'error',
+          })
           return
         }
         if (typeof hook.command !== 'string' || !hook.command.trim()) {
-          warnings.push(`${where}.command must be a non-empty string`)
+          hints.push({ path: `${at}.command`, message: 'must be a non-empty string', severity: 'error' })
+        }
+        if (hook.timeout !== undefined) {
+          const seconds = Number(hook.timeout)
+          if (!Number.isFinite(seconds) || seconds <= 0 || typeof hook.timeout !== 'number') {
+            hints.push({ path: `${at}.timeout`, message: 'must be a positive number of seconds', severity: 'error' })
+          } else if (seconds * 1000 > MAX_TIMEOUT_MS) {
+            hints.push({ path: `${at}.timeout`, message: 'exceeds the 600-second cap and will be clamped', severity: 'warning' })
+          }
+        }
+        if (hook.timeoutMs !== undefined) {
+          const ms = Number(hook.timeoutMs)
+          if (!Number.isFinite(ms) || ms <= 0 || typeof hook.timeoutMs !== 'number') {
+            hints.push({ path: `${at}.timeoutMs`, message: 'must be a positive number of milliseconds', severity: 'error' })
+          } else if (ms > MAX_TIMEOUT_MS) {
+            hints.push({ path: `${at}.timeoutMs`, message: 'exceeds the 600000 ms cap and will be clamped', severity: 'warning' })
+          }
+        }
+        if (hook.onFailure !== undefined && hook.onFailure !== 'continue' && hook.onFailure !== 'block') {
+          hints.push({ path: `${at}.onFailure`, message: 'must be "continue" or "block"', severity: 'error' })
+        }
+        if (hook.async !== undefined && typeof hook.async !== 'boolean') {
+          hints.push({ path: `${at}.async`, message: 'must be a boolean', severity: 'error' })
+        }
+        if (hook.once !== undefined && typeof hook.once !== 'boolean') {
+          hints.push({ path: `${at}.once`, message: 'must be a boolean', severity: 'error' })
+        }
+        if (typeof hook.command === 'string' && hook.command.trim()) {
+          const key = hookIdentity(hook)
+          if (seen.has(key)) {
+            hints.push({ path: at, message: 'duplicates an earlier hook handler in this event', severity: 'warning' })
+          } else {
+            seen.add(key)
+          }
         }
       })
     })
   }
-  return warnings
+  return hints
+}
+
+/** Human-readable warnings for malformed hook configuration entries. */
+export function hookConfigWarnings(config) {
+  const hooks = configHooks(config)
+  if (hooks === null) return []
+  return collectHookHints(hooks).map((hint) => `${hint.path} ${hint.message}`)
+}
+
+/** Structured validation result used by the Plugins-page config form. */
+export function validateHookConfig(hooks) {
+  const hints = collectHookHints(hooks)
+  return { valid: !hints.some((hint) => hint.severity === 'error'), hints }
 }
 
 /** Parse a hook's stdout as JSON; anything else is ignored. */
@@ -147,6 +277,38 @@ export function permissionDecision(output) {
   const decision = specific?.permissionDecision ?? output?.permissionDecision ?? output?.decision
   const reason = specific?.permissionDecisionReason ?? output?.reason
   return { decision, reason }
+}
+
+/** Read a DSH-extension PostToolUse `hookSpecificOutput.content` replacement. */
+function replacementContent(output) {
+  const specific = output?.hookSpecificOutput
+  if (!specific || typeof specific !== 'object' || !Object.prototype.hasOwnProperty.call(specific, 'content')) {
+    return { present: false }
+  }
+  const value = specific.content
+  if (typeof value === 'string') {
+    if (!value.length) {
+      return { present: true, error: 'hookSpecificOutput.content must be a non-empty string or content block array' }
+    }
+    return { present: true, content: [{ type: 'text', text: value }] }
+  }
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_REPLACEMENT_BLOCKS) {
+    return { present: true, error: 'hookSpecificOutput.content must be a non-empty string or content block array' }
+  }
+  const blocks = []
+  for (const block of value) {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) {
+      return { present: true, error: 'hookSpecificOutput.content blocks must be objects with a type' }
+    }
+    if (typeof block.type !== 'string' || !block.type) {
+      return { present: true, error: 'hookSpecificOutput.content blocks must be objects with a type' }
+    }
+    if (block.type === 'text' && typeof block.text !== 'string') {
+      return { present: true, error: 'hookSpecificOutput.content text blocks need a string text field' }
+    }
+    blocks.push(block)
+  }
+  return { present: true, content: blocks }
 }
 
 function hookTimeoutMs(hook) {
@@ -365,10 +527,19 @@ function emptyOutcomeCounts() {
     blocked: 0,
     asked: 0,
     context: 0,
+    replaced: 0,
     timeout: 0,
     error: 0,
     observed: 0,
   }
+}
+
+function countEvents(events) {
+  const counts = emptyOutcomeCounts()
+  for (const event of events) {
+    if (Object.prototype.hasOwnProperty.call(counts, event.outcome)) counts[event.outcome] += 1
+  }
+  return counts
 }
 
 /**
@@ -384,7 +555,9 @@ export function createHookEventLog(options = {}) {
   const maxSessions = Number.isFinite(options.maxSessions) && options.maxSessions > 0
     ? Math.floor(options.maxSessions)
     : MAX_TRACKED_SESSIONS
+  const onRecord = typeof options.onRecord === 'function' ? options.onRecord : undefined
   const sessions = new Map()
+  const listeners = new Map()
 
   function stateFor(sessionId) {
     let state = sessions.get(sessionId)
@@ -424,14 +597,39 @@ export function createHookEventLog(options = {}) {
     state.total += 1
     state.events.push(event)
     if (state.events.length > maxEvents) state.events.splice(0, state.events.length - maxEvents)
+
+    const counts = countEvents(state.events)
+    const update = {
+      sessionId,
+      event,
+      total: state.total,
+      retained: state.events.length,
+      revision: state.revision,
+      counts,
+    }
+    const sessionListeners = listeners.get(sessionId)
+    if (sessionListeners) {
+      for (const listener of [...sessionListeners]) {
+        try {
+          listener(update)
+        } catch {
+          // A broken subscriber must not break hook recording.
+        }
+      }
+    }
+    if (onRecord) {
+      try {
+        onRecord(sessionId, event)
+      } catch (error) {
+        warn(`audit record failed: ${String(error)}`)
+      }
+    }
     return event
   }
 
   function snapshot(sessionId, limit = 50) {
-    const counts = emptyOutcomeCounts()
     const state = sessions.get(sessionId)
-    if (!state) return { total: 0, retained: 0, revision: 0, counts, events: [] }
-    for (const event of state.events) counts[event.outcome] += 1
+    if (!state) return { total: 0, retained: 0, revision: 0, counts: emptyOutcomeCounts(), events: [] }
     sessions.delete(sessionId)
     sessions.set(sessionId, state)
     const rawLimit = Math.floor(Number(limit))
@@ -442,8 +640,26 @@ export function createHookEventLog(options = {}) {
       total: state.total,
       retained: state.events.length,
       revision: state.revision,
-      counts,
+      counts: countEvents(state.events),
       events: state.events.slice(-cappedLimit).reverse(),
+    }
+  }
+
+  function subscribe(sessionId, listener) {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof listener !== 'function') {
+      return () => {}
+    }
+    let set = listeners.get(sessionId)
+    if (!set) {
+      set = new Set()
+      listeners.set(sessionId, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = listeners.get(sessionId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) listeners.delete(sessionId)
     }
   }
 
@@ -453,9 +669,10 @@ export function createHookEventLog(options = {}) {
 
   function dispose() {
     sessions.clear()
+    listeners.clear()
   }
 
-  return { record, snapshot, clear, dispose }
+  return { record, snapshot, subscribe, clear, dispose }
 }
 
 function runEntry(result, outcome, reason) {
@@ -472,7 +689,7 @@ function runEntry(result, outcome, reason) {
 function summarizeOutcomes(runs, fallback = 'allowed') {
   if (runs.length === 0) return fallback
   const seen = new Set(runs.map((run) => run.outcome))
-  for (const outcome of ['blocked', 'asked', 'timeout', 'error', 'context', 'observed']) {
+  for (const outcome of ['blocked', 'asked', 'timeout', 'error', 'replaced', 'context', 'observed']) {
     if (seen.has(outcome)) return outcome
   }
   return fallback
@@ -529,8 +746,159 @@ function jsonResponse(payload, status = 200) {
   })
 }
 
+function parseSessionRequest(request) {
+  const url = new URL(request.url)
+  const sessionId = (url.searchParams.get('sessionId') ?? '').trim()
+  if (!sessionId || sessionId.length > 256) {
+    return {
+      response: jsonResponse({
+        ok: false,
+        error: { code: 'dsh-hooks/bad-request', message: 'sessionId is required' },
+      }, 400),
+    }
+  }
+  const requestedLimit = Number(url.searchParams.get('limit'))
+  const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+    ? Math.min(Math.floor(requestedLimit), MAX_EVENTS_PER_SESSION)
+    : 50
+  return { sessionId, limit }
+}
+
 /** HTTP resource backing the Session panel's hook event list. */
 export function handleSessionEventsRequest(request, eventLog) {
+  const parsed = parseSessionRequest(request)
+  if (parsed.response) return parsed.response
+  return jsonResponse({
+    ok: true,
+    sessionId: parsed.sessionId,
+    ...eventLog.snapshot(parsed.sessionId, parsed.limit),
+  })
+}
+
+/** Event-stream resource pushing hook event snapshots and updates to the Session panel. */
+export function handleSessionEventsStreamRequest(request, eventLog, options = {}) {
+  const parsed = parseSessionRequest(request)
+  if (parsed.response) return parsed.response
+  const { sessionId, limit } = parsed
+  const heartbeatMs = Number.isFinite(options.heartbeatMs) && options.heartbeatMs > 0
+    ? Math.max(1, Math.floor(options.heartbeatMs))
+    : STREAM_HEARTBEAT_MS
+  const encoder = new TextEncoder()
+  let closeStream = () => {}
+
+  const stream = new ReadableStream({
+    start(controller) {
+      let closed = false
+      let unsubscribe = () => {}
+      let timer
+      const onAbort = () => closeStream()
+      const close = () => {
+        if (closed) return
+        closed = true
+        if (timer !== undefined) clearInterval(timer)
+        try {
+          unsubscribe()
+        } catch {
+          // ignore cleanup errors
+        }
+        try {
+          request.signal?.removeEventListener?.('abort', onAbort)
+        } catch {
+          // ignore cleanup errors
+        }
+        try {
+          controller.close()
+        } catch {
+          // already closed or cancelled
+        }
+      }
+      const write = (chunk) => {
+        if (closed) return false
+        try {
+          controller.enqueue(encoder.encode(chunk))
+          if (controller.desiredSize !== null && controller.desiredSize <= -64) {
+            close()
+            return false
+          }
+          return true
+        } catch {
+          close()
+          return false
+        }
+      }
+      const sendEvent = (name, payload) => write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`)
+      closeStream = close
+
+      const snapshotPayload = {
+        ok: true,
+        sessionId,
+        ...eventLog.snapshot(sessionId, limit),
+      }
+      if (!sendEvent('snapshot', snapshotPayload)) return
+      unsubscribe = eventLog.subscribe(sessionId, (update) => {
+        if (closed) return
+        sendEvent('update', {
+          ok: true,
+          sessionId: update.sessionId,
+          event: update.event,
+          total: update.total,
+          retained: update.retained,
+          revision: update.revision,
+          counts: update.counts,
+        })
+      })
+      if (request.signal) {
+        if (request.signal.aborted) {
+          close()
+          return
+        }
+        request.signal.addEventListener('abort', onAbort, { once: true })
+      }
+      timer = setInterval(() => {
+        write(': ping\n\n')
+      }, heartbeatMs)
+      if (typeof timer?.unref === 'function') timer.unref()
+    },
+    cancel() {
+      closeStream()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store, no-transform',
+      'x-accel-buffering': 'no',
+    },
+  })
+}
+
+/** POST /api/dsh-hooks/validate — structured hints for a draft `hooks` object. */
+export async function handleValidateRequest(request) {
+  let body
+  try {
+    body = await request.json()
+  } catch {
+    return jsonResponse({
+      ok: false,
+      error: { code: 'dsh-hooks/bad-json', message: 'request body must be JSON' },
+    }, 400)
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({
+      ok: false,
+      error: { code: 'dsh-hooks/bad-request', message: 'expected a JSON object with a hooks field' },
+    }, 400)
+  }
+  const hooks = body.hooks === undefined ? {} : body.hooks
+  if (hooks !== null && (typeof hooks !== 'object' || Array.isArray(hooks))) {
+    return jsonResponse({ ok: true, valid: false, hints: [{ path: 'config.hooks', message: 'must be an object keyed by event name', severity: 'error' }] })
+  }
+  return jsonResponse({ ok: true, ...validateHookConfig(hooks) })
+}
+
+/** GET /api/dsh-hooks/audit — owner-only paginated read of the persisted audit log. */
+export async function handleAuditRequest(request, auditLog) {
   const url = new URL(request.url)
   const sessionId = (url.searchParams.get('sessionId') ?? '').trim()
   if (!sessionId || sessionId.length > 256) {
@@ -541,9 +909,25 @@ export function handleSessionEventsRequest(request, eventLog) {
   }
   const requestedLimit = Number(url.searchParams.get('limit'))
   const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
-    ? Math.min(Math.floor(requestedLimit), MAX_EVENTS_PER_SESSION)
+    ? Math.min(Math.floor(requestedLimit), 200)
     : 50
-  return jsonResponse({ ok: true, sessionId, ...eventLog.snapshot(sessionId, limit) })
+  const beforeRaw = url.searchParams.get('before')
+  const before = beforeRaw !== null && beforeRaw.trim() !== '' ? Number(beforeRaw) : undefined
+  if (before !== undefined && !Number.isFinite(before)) {
+    return jsonResponse({
+      ok: false,
+      error: { code: 'dsh-hooks/bad-request', message: 'before must be a timestamp' },
+    }, 400)
+  }
+  if (!auditLog || auditLog.enabled !== true) {
+    return jsonResponse({ ok: true, enabled: false, sessionId, entries: [], hasMore: false })
+  }
+  const result = await auditLog.query({
+    sessionId,
+    limit,
+    ...(before !== undefined ? { before } : {}),
+  })
+  return jsonResponse({ ok: true, enabled: true, sessionId, ...result })
 }
 
 function textOf(message) {
@@ -621,8 +1005,8 @@ function installSystemPrompt(ctx, config) {
     name: 'dsh-hooks:system-prompt',
     order: Number.isFinite(configuredOrder) ? configuredOrder : 995,
     text: () => {
-      if (config?.enabled === false) return ''
-      return typeof config?.systemPrompt === 'string' ? config.systemPrompt.trim() : ''
+      if (!configEnabled(config)) return ''
+      return configSystemPrompt(config).trim()
     },
     interpolate: false,
   })
@@ -633,11 +1017,31 @@ export const inject = ['tools', 'systemPrompt', 'shell']
 
 export function apply(ctx, config = {}) {
   const shell = ctx.shell
-  const hookEvents = createHookEventLog()
+  const auditConfig = config?.audit && typeof config.audit === 'object' ? config.audit : {}
+  const auditLog = createAuditLog({ config: auditConfig, profile: process.env.DSH_PROFILE, warn })
+  const hookEvents = createHookEventLog({
+    onRecord: (sessionId, event) => auditLog.record(sessionId, event),
+  })
   const onceTracker = createOnceTracker()
   const recentCalls = new Map()
+  const idleTimers = new Map()
 
   for (const message of hookConfigWarnings(config)) warn(message)
+
+  ctx.effect(() => () => {
+    for (const timer of idleTimers.values()) clearTimeout(timer)
+    idleTimers.clear()
+    try {
+      void Promise.resolve(auditLog.dispose()).catch(() => {})
+    } catch {
+      // dispose must not break plugin teardown
+    }
+  })
+  try {
+    void Promise.resolve(auditLog.prune?.()).catch(() => {})
+  } catch {
+    // prune is best effort
+  }
 
   function rememberCall(exec, cwd, sessionId) {
     if (typeof exec?.callId !== 'string' || exec.callId === '') return
@@ -665,13 +1069,62 @@ export function apply(ctx, config = {}) {
     return (result) => recordAsyncHookResult(hookEvents, sessionId, event, subject, result)
   }
 
-  if (config?.enabled !== false) {
+  function clearIdleTimer(sessionId) {
+    const timer = idleTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      idleTimers.delete(sessionId)
+    }
+  }
+
+  function emitNotification({
+    agent,
+    sessionId,
+    cwd,
+    notificationType,
+    title,
+    message,
+    extra = {},
+  }) {
+    if (!configEnabled(config)) return
+    const startedAt = Date.now()
+    const payload = {
+      hook_event_name: 'Notification',
+      session_id: sessionId,
+      cwd,
+      notification_type: notificationType,
+      title,
+      message,
+      ...extra,
+      dsh_profile: process.env.DSH_PROFILE,
+    }
+    void runHooks(config, 'Notification', notificationType, payload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('Notification', notificationType, sessionId),
+    })
+      .then((results) => {
+        const runs = observerRuns(results)
+        recordHookEvent(
+          hookEvents,
+          sessionId,
+          'Notification',
+          notificationType,
+          startedAt,
+          runs,
+          summarizeOutcomes(runs, 'observed'),
+        )
+      })
+      .catch((error) => warn(String(error)))
+  }
+
+  if (configEnabled(config)) {
     ctx.effect(() => installEnv(config))
     ctx.effect(() => installSystemPrompt(ctx, config))
   }
 
-  // The browser Session panel reads per-session hook outcomes through this
-  // authenticated exact route. `connection` is optional: CLI profiles keep
+  // The browser Session panel reads per-session hook outcomes through these
+  // authenticated exact routes. `connection` is optional: CLI profiles keep
   // working without a browser surface.
   if (typeof ctx.inject === 'function') {
     ctx.inject(['connection'], (scope) => {
@@ -681,12 +1134,30 @@ export function apply(ctx, config = {}) {
         requestBody: 'buffered',
         fetch: (request) => Promise.resolve(handleSessionEventsRequest(request, hookEvents)),
       }))
+      scope.effect(() => scope.connection.fetch.register({
+        path: '/api/dsh-hooks/session/stream',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: (request) => Promise.resolve(handleSessionEventsStreamRequest(request, hookEvents)),
+      }))
+      scope.effect(() => scope.connection.fetch.register({
+        path: '/api/dsh-hooks/validate',
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: (request) => handleValidateRequest(request),
+      }))
+      scope.effect(() => scope.connection.fetch.register({
+        path: '/api/dsh-hooks/audit',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: (request) => handleAuditRequest(request, auditLog),
+      }))
     })
   }
 
   // SessionStart — DSH's `agent/created` runs before the first turn.
   ctx.on('agent/created', async ({ agent, source }) => {
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const cwd = cwdOf(agent)
     const sessionId = sessionIdOf(agent)
     const startedAt = Date.now()
@@ -746,7 +1217,8 @@ export function apply(ctx, config = {}) {
 
   // UserPromptSubmit — run only for real user messages, not hook-injected context.
   ctx.on('agent/pre-step', async (payload, next) => {
-    if (config?.enabled === false) return next()
+    clearIdleTimer(sessionIdOf(payload.agent))
+    if (!configEnabled(config)) return next()
 
     const userMessages = payload.messages.filter(
       (message) => message?.source?.kind === 'user' && message.source.dshHooks !== true,
@@ -840,7 +1312,7 @@ export function apply(ctx, config = {}) {
 
   // PreToolUse — deny/ask before dispatch.
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (config?.enabled === false) return next()
+    if (!configEnabled(config)) return next()
     const cwd = execCwd(exec)
     const sessionId = sessionIdOf(exec.agent)
     const startedAt = Date.now()
@@ -948,7 +1420,7 @@ export function apply(ctx, config = {}) {
 
   // PostToolUse / PostToolUseFailure — block the result or attach corrective context.
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (config?.enabled === false) return next()
+    if (!configEnabled(config)) return next()
     const cwd = execCwd(exec)
     const sessionId = sessionIdOf(exec.agent)
     const startedAt = Date.now()
@@ -983,6 +1455,7 @@ export function apply(ctx, config = {}) {
 
     let blocked = null
     const contexts = []
+    let replaceContent = null
     const runs = []
     const results = await runHooks(config, eventName, exec.name, hookPayload, cwd, shell, {
       sessionId,
@@ -1032,9 +1505,24 @@ export function apply(ctx, config = {}) {
         runs.push(runEntry(hookResult, 'blocked', blockReason))
         continue
       }
+      const replacement = replacementContent(output)
+      if (replacement.error) {
+        if (hookResult.hook?.onFailure === 'block') {
+          if (blocked === null) blocked = replacement.error
+          runs.push(runEntry(hookResult, 'blocked', replacement.error))
+        } else {
+          warn(`${eventName} hook returned invalid content replacement for ${exec.name}: ${replacement.error}`)
+          runs.push(runEntry(hookResult, 'error', replacement.error))
+        }
+        continue
+      }
       const context = output?.hookSpecificOutput?.additionalContext ?? output?.additionalContext
-      if (typeof context === 'string' && context.trim()) {
-        contexts.push(hookMessage(context, 'notice'))
+      const hasContext = typeof context === 'string' && context.trim().length > 0
+      if (hasContext) contexts.push(hookMessage(context, 'notice'))
+      if (replacement.present) {
+        if (replaceContent === null) replaceContent = replacement.content
+        runs.push(runEntry(hookResult, 'replaced'))
+      } else if (hasContext) {
         runs.push(runEntry(hookResult, 'context', context))
       } else if (hookResult.code !== 0) {
         runs.push(runEntry(hookResult, 'error', hookResult.stderr))
@@ -1050,20 +1538,32 @@ export function apply(ctx, config = {}) {
     const outcome = summarizeOutcomes(runs)
     recordHookEvent(hookEvents, sessionId, eventName, exec.name, startedAt, runs, outcome)
     const decision = await next()
-    if (contexts.length === 0 || decision?.kind === 'block') return decision
+    if (decision?.kind === 'block') return decision
+    const downstreamContexts = Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : []
+    if (replaceContent !== null) {
+      const base = decision && typeof decision === 'object' && decision.kind === 'accept'
+        ? decision
+        : { kind: 'accept' }
+      const { value: _droppedValue, ...rest } = base
+      const additionalContexts = [...downstreamContexts, ...contexts]
+      return {
+        ...rest,
+        kind: 'accept',
+        content: replaceContent,
+        ...(additionalContexts.length > 0 ? { additionalContexts } : {}),
+      }
+    }
+    if (contexts.length === 0) return decision
     return {
       ...decision,
-      additionalContexts: [
-        ...(Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : []),
-        ...contexts,
-      ],
+      additionalContexts: [...downstreamContexts, ...contexts],
     }
   })
 
   // PermissionRequest — claim DSH approval requests before the UI answerer.
   // Registered with `prepend` so a hook can allow/deny without prompting.
   ctx.on('approval/request', async (req, next) => {
-    if (config?.enabled === false) return next()
+    if (!configEnabled(config)) return next()
     const agent = req?.agent
     const sessionId = sessionIdOf(agent)
     const cached = peekCall(req?.callId)
@@ -1164,19 +1664,96 @@ export function apply(ctx, config = {}) {
     )
     if (denied) return 'rejected'
     if (allowed) return 'allowed-once'
+    emitNotification({
+      agent,
+      sessionId,
+      cwd,
+      notificationType: 'permission_prompt',
+      title: `Approval requested: ${req?.toolName ?? 'tool'}`,
+      message: typeof req?.reason === 'string' && req.reason.trim()
+        ? req.reason.trim()
+        : `Tool "${req?.toolName ?? 'tool'}" requires approval`,
+      extra: {
+        ...(req?.toolName !== undefined ? { tool_name: req.toolName } : {}),
+        ...(req?.callId !== undefined ? { tool_use_id: req.callId } : {}),
+        ...(req?.reason !== undefined ? { reason: req.reason } : {}),
+      },
+    })
     return next()
   }, { prepend: true })
+
+  // User-question dialog — observe ask_user_question requests without claiming them.
+  ctx.on('user-questions/request', (request, next) => {
+    const agent = request?.agent
+    const sessionId = sessionIdOf(agent)
+    if (sessionId) clearIdleTimer(sessionId)
+    if (configEnabled(config)) {
+      const questions = Array.isArray(request?.questions) ? request.questions : []
+      const first = questions[0]
+      const title = typeof first?.header === 'string' && first.header.trim()
+        ? first.header.trim()
+        : 'Question'
+      const message = questions
+        .map((item) => (typeof item?.question === 'string' ? item.question.trim() : ''))
+        .filter(Boolean)
+        .join(' / ') || 'User input requested'
+      emitNotification({
+        agent,
+        sessionId,
+        cwd: cwdOf(agent),
+        notificationType: 'question',
+        title,
+        message,
+        extra: {
+          question_count: questions.length,
+          ...(request?.wait?.callId !== undefined ? { tool_use_id: request.wait.callId } : {}),
+        },
+      })
+    }
+    return next()
+  })
 
   // Stop — a hook can force another step with a steering message.
   const stopBlocked = new Map()
   ctx.on('agent/disposed', ({ agent }) => {
     const sessionId = sessionIdOf(agent)
+    clearIdleTimer(sessionId)
     stopBlocked.delete(sessionId)
     onceTracker.clear(sessionId)
     clearSessionCalls(sessionId)
   })
+  ctx.on('agent/status', ({ agent, status }) => {
+    const sessionId = sessionIdOf(agent)
+    if (!sessionId) return
+    if (status !== 'idle') {
+      clearIdleTimer(sessionId)
+      return
+    }
+    if (!configEnabled(config)) return
+    const idle = config?.idleNotification && typeof config.idleNotification === 'object'
+      ? config.idleNotification
+      : {}
+    if (idle.enabled !== true) return
+    const seconds = Number(idle.delaySeconds)
+    const delayMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 60_000
+    clearIdleTimer(sessionId)
+    const timer = setTimeout(() => {
+      idleTimers.delete(sessionId)
+      if (agent?.status && agent.status !== 'idle') return
+      emitNotification({
+        agent,
+        sessionId,
+        cwd: cwdOf(agent),
+        notificationType: 'idle_prompt',
+        title: 'Waiting for input',
+        message: 'The agent is idle and waiting for your input.',
+      })
+    }, delayMs)
+    if (typeof timer?.unref === 'function') timer.unref()
+    idleTimers.set(sessionId, timer)
+  })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const sessionId = sessionIdOf(agent)
     const active = stopBlocked.get(sessionId) === turn
     const cwd = cwdOf(agent)
@@ -1259,7 +1836,7 @@ export function apply(ctx, config = {}) {
 
   // SubagentStart — DSH's `subagent/start` is emit-only, so this is an observer.
   ctx.on('subagent/start', (info) => {
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const cwd = subagentCwd(ctx, info)
     const startedAt = Date.now()
     const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
@@ -1297,7 +1874,7 @@ export function apply(ctx, config = {}) {
 
   // SubagentStop — DSH's event is emit-only, so this is an observer.
   ctx.on('subagent/end', (info) => {
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const cwd = subagentCwd(ctx, info)
     const startedAt = Date.now()
     const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
@@ -1340,7 +1917,7 @@ export function apply(ctx, config = {}) {
   // PreCompact — observe compaction/start; DSH has no pre-compact waterfall.
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'compaction/start') return
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const cwd = session?.header?.cwd ?? process.cwd()
     const startedAt = Date.now()
     const trigger = event?.data?.sourceCommandId ? 'manual' : 'auto'
@@ -1375,7 +1952,7 @@ export function apply(ctx, config = {}) {
 
   // SessionEnd — observe disposal.
   ctx.on('session/disposed', (session) => {
-    if (config?.enabled === false) return
+    if (!configEnabled(config)) return
     const cwd = session?.header?.cwd ?? process.cwd()
     const startedAt = Date.now()
     const payload = {
@@ -1408,38 +1985,18 @@ export function apply(ctx, config = {}) {
       .catch((error) => warn(String(error)))
   })
 
-  // Notification — approximate with agent errors.
+  // Notification — agent errors plus approval, question, and idle prompts.
   ctx.on('agent/error', ({ agent, turn, step, error }) => {
-    if (config?.enabled === false) return
-    const cwd = cwdOf(agent)
-    const startedAt = Date.now()
     const sessionId = sessionIdOf(agent)
-    const payload = {
-      hook_event_name: 'Notification',
-      session_id: sessionId,
-      cwd,
-      turn,
-      step,
-      message: error instanceof Error ? error.message : String(error),
-      dsh_profile: process.env.DSH_PROFILE,
-    }
-    void runHooks(config, 'Notification', '*', payload, cwd, shell, {
+    if (sessionId) clearIdleTimer(sessionId)
+    emitNotification({
+      agent,
       sessionId,
-      onceTracker,
-      onAsyncResult: asyncRecorder('Notification', undefined, sessionId),
+      cwd: cwdOf(agent),
+      notificationType: 'error',
+      title: 'Agent error',
+      message: error instanceof Error ? error.message : String(error),
+      extra: { turn, step },
     })
-      .then((results) => {
-        const runs = observerRuns(results)
-        recordHookEvent(
-          hookEvents,
-          sessionId,
-          'Notification',
-          undefined,
-          startedAt,
-          runs,
-          summarizeOutcomes(runs, 'observed'),
-        )
-      })
-      .catch((err) => warn(String(err)))
   })
 }

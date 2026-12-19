@@ -1,6 +1,21 @@
 # Test findings and fixes
 
-Version: `0.4.0`
+Version: `0.5.0`
+
+## 0.5.0 待实机验证观察项
+
+0.5.0 仅完成自动化测试，以下是与新功能相关的实机验证重点（不是已确认缺陷；
+完整步骤见 [HANDOFF-0.5.0.md](HANDOFF-0.5.0.md)）：
+
+| Area | What to confirm on a live DSH 0.3.0-rc.4 host |
+|---|---|
+| Config page | `plugins.row.config` slot appears under the `dsh-hooks` row; `configForms.get('dsh-hooks')` snapshot contains `enabled` / `hooks` / `systemPrompt`; saving updates the profile YAML and volatile fields take effect without reinstall; validation hints render and block/allow saving as intended |
+| Validation route | `POST /api/dsh-hooks/validate` is reachable through the authenticated browser route; missing `connection` leaves the form read-only/unavailable rather than crashing |
+| Output replacement | `PostToolUse` and `PostToolUseFailure` `hookSpecificOutput.content` replaces the tool result in the real DSH `tools/post-execute` pipeline; downstream decisions/contexts still merge; `value` is not required by consumers; invalid content behaves as documented |
+| Notification sources | `permission_prompt` only appears when `PermissionRequest` delegates to the UI; `question` fires for the real `user-questions/request`; `idle_prompt` fires after `agent/status` idle and cancels on activity; `error` fires on `agent/error`; matcher receives `notification_type` |
+| SSE stream | `/api/dsh-hooks/session/stream` survives the DSH HTTP bridge (no buffering/compression), sends snapshot + updates promptly, cleans up on disconnect, and the panel falls back to GET polling if streaming is unavailable |
+| Audit log | Directory/file permissions, rotation at small `maxFileBytes`, date rollover, retention/total-size prune on restart, `includeReason:false`, disabled no-directory behavior, and the `/api/dsh-hooks/audit` response |
+| Packaging | A packed/installed bundle includes `lib/audit-log.js` (`files` now includes `lib`); client declares the plugin-manager/settings injects |
 
 ## Fixed in 0.4.0
 
@@ -26,8 +41,16 @@ Version: `0.4.0`
 
 ## Test coverage added
 
-- 51 automated tests: 12 hook-runner, 35 event-handler, 3 toolchain example,
-  and 1 client-module test.
+- 78 automated tests: 12 hook-runner, 43 event-handler, 12 audit module, 8
+  client module, and 3 toolchain example tests.
+- 0.5.0 adds coverage for `collectHookHints` / `validateHookConfig` and the
+  validate route, `PostToolUse` / `PostToolUseFailure` content replacement
+  (string/blocks, precedence, `value` drop, invalid content, `onFailure`),
+  four `Notification` sources with idle timer cancellation, event-log
+  subscribers, the SSE stream, the audit route and audit module (rotation,
+  permissions, privacy flags, query pagination, prune, write failures,
+  disposal), the client config form (validation/save states), SSE merge and
+  fallback, and the `replaced` outcome/locale/CSS.
 - 0.4.0 adds coverage for parallel execution and precedence, dedupe, config
   warnings, `once`, `onFailure:"block"`, `async` background runs, DSH hook env
   vars, plain-text context, `PostToolUseFailure` + fallback, `PostToolUse`
@@ -50,7 +73,9 @@ Version: `0.4.0`
   A later pass with Computer Use also verified the rendered Session panel and
   async completion row, the `PermissionRequest` no-decision UI fallback,
   plain-text `SessionStart` / `UserPromptSubmit` context, manual `PreCompact`,
-  and `Notification` from a real `agent/error`.
+  and `Notification` from a real `agent/error`. The 0.5.0 additions are
+  unit-tested only; their live pass is pending in
+  [HANDOFF-0.5.0.md](HANDOFF-0.5.0.md).
 
 ## Known gaps (not bugs in the engine)
 
@@ -60,6 +85,17 @@ Version: `0.4.0`
 - `SubagentStart`, `SubagentStop`, `PreCompact`, `SessionEnd`, and
   `Notification` are observer-only because their DSH events are emit-only or
   lack a pre-waterfall.
+- `Notification` hooks cannot block or change approval/question behavior; the
+  `user-questions/request` listener always calls `next()` immediately.
+- `idle_prompt` is opt-in (`idleNotification.enabled`, default false) and
+  timer state is in-memory per Host process; a reload loses pending timers.
+- `PostToolUse` / `PostToolUseFailure` content replacement is a DSH extension
+  (`hookSpecificOutput.content`); Claude Code plain-text stdout still does not
+  replace tool output. A replacement drops the downstream `value` because DSH
+  cannot carry both.
+- Validation covers the hooks object and handler fields; it does not validate
+  command scripts, `env` values, or YAML-only `idleNotification`/`audit`
+  fields (DSH schema handles field types).
 - `stop` / `SubagentStop` ignore `onFailure`, matching Claude Code; `SessionStart`
   cannot block creation.
 - Command hooks only; `type: "prompt"` and other types are skipped with a
@@ -78,8 +114,17 @@ Version: `0.4.0`
   `/compact`.
 - The Session panel hook event list is a bounded in-memory Host view (200
   events per Session, 100 Sessions, LRU). It is cleared on Host restart and is
-  not a durable audit log or part of the Session log. It stores clipped
-  summaries only, never prompts, tool inputs, or stdout.
-- The Session panel section polls the session route every two seconds while
-  mounted; there is no push channel. A Host without the optional `connection`
-  service has no browser route and shows no section.
+  not part of the Session log. It stores clipped summaries only, never prompts,
+  tool inputs, or stdout. The optional audit log persists the same clipped
+  metadata separately; it is not a full transcript.
+- The Session panel now uses SSE (`/api/dsh-hooks/session/stream`) with a 2 s
+  GET polling fallback if the stream route is missing or not an event stream.
+  A Host without the optional `connection` service has no browser route and
+  shows no section; a Host without `configForms` does not register the
+  configuration form.
+- The audit read route scans the audit files on each request and filters by
+  Session in memory; retention and total-size limits bound the file set.
+  Pruning skips the currently open file, so a single active file is cleaned up
+  on a later startup.
+- `engines.dsh` is `>=0.3.0-rc.4 <0.4.0` for 0.5.0; older DSH 0.2.x is no
+  longer declared, although the engine keeps optional-service fallbacks.

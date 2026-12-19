@@ -1,7 +1,7 @@
 {
   "name": "@will2zhaoyc/dsh-hooks",
-  "version": "0.4.0",
-  "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, commands, decisions, and a Session panel view of hook events.",
+  "version": "0.5.0",
+  "description": "Native DeepSeek Harness hooks engine with a Claude Code-compatible config, commands, decisions, config validation UI, push event stream, notifications, and optional audit log.",
   "type": "module",
   "author": "will2zhaoyc",
   "license": "MIT",
@@ -24,10 +24,10 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.2.2-rc.5 <0.4.0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0"
   },
   "scripts": {
-    "test": "node --test test/hooks.test.mjs test/events.test.mjs test/client.test.mjs examples/toolchain/test/toolchain.test.mjs",
+    "test": "node --test test/hooks.test.mjs test/events.test.mjs test/audit.test.mjs test/client.test.mjs examples/toolchain/test/toolchain.test.mjs",
     "check:release": "node scripts/check-release.mjs",
     "prepublishOnly": "npm run check:release && npm test"
   },
@@ -42,6 +42,7 @@
   },
   "files": [
     "index.js",
+    "lib",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -61,7 +62,9 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-session-panel",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },

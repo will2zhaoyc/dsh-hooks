@@ -3,7 +3,9 @@
 一个运行在 DSH Host 上的插件：它用 DSH Config（Cordis Config）配置，在 DSH 的事件和
 服务上实现 Claude Code 形状的 hooks，并通过注入的 `ctx.shell` 执行命令。它**不是**
 DSH 内置的 hooks，也**不是** Claude Code 桥接器。按事件和 matcher 执行命令，把退出码/
-JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
+JSON 映射成 DSH 的放行、拒绝、询问、阻断、输出替换或上下文注入。
+
+当前版本：**0.5.0**，支持 DSH `>=0.3.0-rc.4 <0.4.0`。
 
 ## 它能做什么
 
@@ -18,34 +20,108 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
   按 `deny` > `ask` > allow 汇总；`async` 后台运行、不参与决策；`onFailure:
   "block"` 可让超时/异常退出/非法 JSON 按阻断处理；`SessionStart` /
   `UserPromptSubmit` 的纯文本 stdout 注入上下文。
+- **PostToolUse 输出替换（DSH 扩展）**：`PostToolUse`（成功）与
+  `PostToolUseFailure` 的 JSON stdout 支持 `hookSpecificOutput.content`
+  （非空字符串或 1–64 个内容块数组），替换工具结果内容。
+- **配置页校验（0.5.0）**：Plugins 页 `plugins.row.config` 表单可编辑
+  `enabled` / `hooks` / `systemPrompt`，本地解析 + `POST /api/dsh-hooks/validate`
+  给出带路径与严重级别的内联提示；error 阻止保存，warning 仅提示。
+- **更多 Notification（0.5.0）**：`permission_prompt`、`question`、
+  `idle_prompt`、`error` 四类来源；`matcher` 匹配 `notification_type`。
+- **实时事件推送（0.5.0）**：会话面板用 SSE 接收快照与增量更新，旧 GET
+  轮询路由保留并在 SSE 不可用时自动回退。
+- **持久化审计（0.5.0，可选）**：默认关闭；开启后把与内存视图相同的截断事件
+  元数据按 JSONL 写入 DSH state 目录或自定义目录，带大小/日期轮转、保留期与总量
+  清理、`0600/0700` 权限和只读查询路由。
 - **DSH 增强**：内联 `systemPrompt` 常驻提示词（`systemPromptOrder`，默认 995）、
-  `env` 注入（如 `BASH_ENV`），以及 DSH 的 `ask` 审批决策。
+  `env` 注入（如 `BASH_ENV`）、DSH 的 `ask` 审批决策，以及 `idleNotification` /
+  `audit` 配置。
 - **策略外置**：具体规则在 `~/.dsh/hooks/toolchain-guard.mjs`；改规则不需要
-  改插件名、重装插件或重启 DSH。
+  改插件名或重装插件。
 - **会话面板**：在 Web 会话面板中显示当前会话的 Hook 事件列表、结果计数和
   单条事件的 Hook 运行明细。
 
 ## 能力边界
 
-| Claude Code | DSH 映射 | 能否阻断 |
+| Claude Code | DSH 映射 | 能否阻断 / 特殊能力 |
 |---|---|---|
 | `SessionStart` | `agent/created` | 不能阻止创建，只能注入上下文（支持纯文本 stdout） |
 | `UserPromptSubmit` | `agent/pre-step` | 能拒绝提示或追加上下文（支持纯文本 stdout） |
 | `PreToolUse` | `tools/pre-execute` | 能 `deny` / `ask`；不能改写 `tool_input` |
 | `PermissionRequest` | `approval/request`（`prepend`） | hook `allow` → `allowed-once`，`deny` → `rejected`；无决策/exit 2 交回 UI；不能改写 `updatedInput` |
-| `PostToolUse` | `tools/post-execute`（成功） | 能阻断结果或追加上下文；调用并合并下游 `next()` 决策 |
-| `PostToolUseFailure` | `tools/post-execute`（`isError:true`） | 能阻断或追加上下文；仅配置了该事件时接管失败调用，否则回落 `PostToolUse` |
+| `PostToolUse` | `tools/post-execute`（成功） | 能阻断结果、追加上下文或替换 `content`；调用并合并下游 `next()` 决策 |
+| `PostToolUseFailure` | `tools/post-execute`（`isError:true`） | 能阻断、追加上下文或替换 `content`；仅配置了该事件时接管失败调用，否则回落 `PostToolUse` |
 | `Stop` | `agent/turn-stopping` | 能通过 steer 强制继续一轮；`onFailure` 无效 |
 | `SubagentStart` | `subagent/start` | 只能观察 |
 | `SubagentStop` | `subagent/end` | 只能观察；`onFailure` 无效 |
 | `PreCompact` | `compaction/start` | 只能观察 |
 | `SessionEnd` | `session/disposed` | 只能观察 |
-| `Notification` | `agent/error` | 只能观察 |
+| `Notification` | `approval/request` UI 兜底、`user-questions/request`、`agent/status` 空闲、`agent/error` | 只能观察；`notification_type` 为 `permission_prompt` / `question` / `idle_prompt` / `error` |
 
 DSH 的 `approval/request` 载荷不带工具参数，本插件在 `tools/pre-execute` 时按
 `tool_call_id` 缓存最近 200 个调用的参数，在 `PermissionRequest` 中补出
 `tool_input`。`SubagentStart` / `SubagentStop` 的 matcher 匹配 provider，
-`PreCompact` 的 matcher 匹配 `manual` / `auto`。
+`PreCompact` 的 matcher 匹配 `manual` / `auto`，`Notification` 的 matcher 匹配
+`notification_type`。
+
+### PostToolUse 输出替换
+
+- 解析 `hookSpecificOutput.content`：非空字符串包装成单个 text block；数组要求
+  1–64 个对象块，每个块带非空字符串 `type`，`text` 块还要求字符串 `text`；
+  其余块原样透传。
+- 同一事件多个 hook 并行结束后按配置顺序汇总：任何 `block` 优先；第一个有效
+  `content` 生效；无效 `content` 按无效输出处理（`onFailure: "block"` 则阻断，
+  否则记 error 并忽略）。
+- 即使采用替换，仍 `await next()` 保留下游决策链：下游 `kind === "block"` 时直接
+  返回下游 block；下游为 accept 时返回 `{ ...rest, kind: "accept", content,
+  additionalContexts? }`，其中丢弃下游 `value`（DSH 不允许同时带 `content` 和
+  `value`），并保留下游 `additionalContexts` 与本事件 hook 注入的上下文。
+- 事件结果记为 `replaced`（优先级：`blocked` > `asked` > `timeout` > `error` >
+  `replaced` > `context` > `observed`），面板显示“已替换输出”并使用 brand 色状态点。
+
+### Notification 来源
+
+- `permission_prompt`：`PermissionRequest` hook 没有 allow/deny 决策、即将
+  `return next()` 交给 UI 时发出；载荷附 `tool_name`、`tool_use_id`、`reason`，
+  `title` 为 `Approval requested: <tool>`，`message` 取 `reason` 或默认文案。
+- `question`：监听 `user-questions/request`（`(request, next)`），清除空闲计时器、
+  汇总问题后立即 `return next()`，不抢占提问；载荷附 `question_count` 和来自
+  `wait.callId` 的 `tool_use_id`。
+- `idle_prompt`：`agent/status` 为 `idle` 且 `idleNotification.enabled === true`
+  时启动计时器（`delaySeconds` 默认 60 秒）；回到 `running`、`agent/pre-step`、
+  `agent/disposed`、提问和 error 都会取消计时器；触发前再次检查 `agent.status`
+  仍为 `idle`，计时器 `unref()`。
+- `error`：`agent/error` 发出，`message` 为错误消息，附 `turn`、`step`。
+- `emitNotification` 统一构造 Claude Code 形状载荷（`hook_event_name:
+  "Notification"`、`session_id`、`cwd`、`notification_type`、`title`、
+  `message`、扩展字段、`dsh_profile`），跑匹配 hook 并按观察事件记录日志。
+
+## 配置页（0.5.0）
+
+- 客户端通过可选 `ctx.inject(['configForms'], ...)` 拿到 `configForms`，在
+  `plugins.row.config` 注册 key `@will2zhaoyc/dsh-hooks#dsh-hooks` 的条目，
+  slot 的 `inject` 返回 `{ settings: configForms.get('dsh-hooks') }`。
+  `package.json` 的 `dsh.client.inject` 增加
+  `@deepseek-ai/dsh-client-ui-plugin-manager` 与 `@deepseek-ai/dsh-client-ui-settings`；
+  `inject` 顶层仍只有 `['slots', 'locale']`，缺少 `configForms` 时配置页不注册但
+  会话面板仍工作。
+- 表单字段：`enabled` 复选框、`hooks` JSON 文本域、`systemPrompt` 文本域，并注明
+  `env` / `systemPromptOrder` / `idleNotification` / `audit` 只能在 YAML 修改。
+  `summary` 视图返回静态标题。
+- 保存调用 `settings.mutate([{op:'set',path:['enabled'],...},
+  {op:'set',path:['hooks'],...}, {op:'set',path:['systemPrompt'],...}],
+  snapshot.revision)`；`settings.mutate` 返回 boolean，`false` 时保留草稿显示
+  “保存被拒绝”，抛错显示保存失败。只读、保存中、本地 JSON 错误、存在 error hint
+  或校验未就绪时禁用保存。
+- 校验：本地 `JSON.parse` + 对象检查后 250ms 防抖请求
+  `POST /api/dsh-hooks/validate` 并 `AbortController` 取消过期请求；显示
+  error/warning、路径与消息，warning 不阻止保存。Host 侧
+  `collectHookHints(hooks)` / `validateHookConfig(hooks)` 复用全部规则；
+  `handleValidateRequest` 处理坏 JSON/非对象（400）和 `hooks` 非对象（`valid:false`
+  带 `config.hooks` hint）。
+- `enabled`、`hooks`、`systemPrompt` 在 Host Config schema 上声明 `.volatile()`，
+  读取时通过 `cosmokit.volatile.write` symbol 识别并 `.get()` 当前值，因此通过配置页
+  保存后无需重装插件即可生效。
 
 ## 会话面板可视化
 
@@ -63,24 +139,61 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
 - 列表先显示 5 条；只有当折叠会隐藏至少 2 条时，才使用会话面板提供的
   `conversation.session.panel.fold` 控件。样式沿用面板的
   `data-session-panel-row` / `data-row-part` 行结构，颜色只引用
-  `--dsw-alias-*` 主题变量。结果文字使用 `label-primary/secondary`；
-  `state-*` 色调只放在装饰性的状态点（旁边始终有结果文字）。
+  `--dsw-alias-*` 主题变量；`replaced` 状态点使用 brand 色。
 - 数据来自 Host 的每会话有界内存日志（`createHookEventLog`）：最多 200 条
   事件、100 个会话（LRU），每个条目只保留事件名、对象、结果、耗时、Hook
   脚本名、截断后的原因/上下文（400 字符）和时间戳；不保存提示词、工具输入
-  或 stdout。Host 进程重启会清空日志；它不写会话日志，也不是持久化审计。
-- 浏览器每 2 秒读取
-  `GET /api/dsh-hooks/session?sessionId=…&limit=…`（默认 50，最大 200，
-  `cache-control: no-store`）。路由通过可选的 `connection` 服务用
-  `connection.fetch.register` 注册；CLI profile 没有该服务时不注册。响应为
-  `{ ok, sessionId, total, retained, revision, counts, events }`：`total` 是
-  本会话累计记录数，`retained` 是内存中保留的数量，`counts` 覆盖保留的事件，
-  `events` 最新在前。浏览器一次读取至多 200 条。轮询失败会保留上次列表并显示
-  带“重试”的重试提示（首次失败也显示提示），不会静默把旧数据当成最新。
-  分区使用 `conversation.session.panel.section` 注册，`locale` 提供中英文
-  文案。
-- 结果取值：`allowed`、`blocked`、`asked`、`context`、`timeout`、`error`、
-  `observed`。`enabled: false` 时不记录事件，分区自然不显示。
+  或 stdout。Host 进程重启会清空日志；它不写会话日志。
+- 查询与推送接口：
+  - `GET /api/dsh-hooks/session?sessionId=…&limit=…`：默认 50、最大 200，
+    `cache-control: no-store`，返回 `{ ok, sessionId, total, retained, revision,
+    counts, events }`。
+  - `GET /api/dsh-hooks/session/stream?sessionId=…&limit=…`：SSE，
+    `text/event-stream; charset=utf-8`、`cache-control: no-store, no-transform`、
+    `x-accel-buffering: no`。连接先发 `event: snapshot`（与 GET 相同载荷），随后
+    每次 `record` 发 `event: update`（`ok`、`sessionId`、`event`、`total`、
+    `retained`、`revision`、`counts`），每 20 秒发 `: ping`。`request.signal`
+    abort、流 `cancel` 或消费者积压（`desiredSize <= -64`）时关闭流、清理定时器并
+    退订。缺少 `sessionId` 返回 400。
+  - 客户端用 fetch 读取事件流并解析 SSE 帧，按 revision 连续合并 `events`；若
+    路由 404/405/501 或 content-type 不是事件流则回退到每 2 秒轮询 GET 路由；
+    revision 跳号时取消当前流并立即重连拿新快照；断线按 500ms→8s 退避重连；
+    失败时保留上次数据并显示带“重试”的错误行（首次失败只显示错误行）。
+- 所有 `/api/dsh-hooks/*` 路由通过可选的 `connection` 服务用
+  `connection.fetch.register` 注册；CLI profile 没有该服务时不注册。
+- 结果取值：`allowed`、`blocked`、`asked`、`context`、`replaced`、`timeout`、
+  `error`、`observed`。`enabled: false` 时不记录事件，分区自然不显示。
+
+## 审计日志（0.5.0）
+
+`lib/audit-log.js` 提供 `createAuditLog({config, profile, env, warn, now})`，
+返回 `{ enabled, directory, record, query, flush, prune, dispose }`。
+
+- 默认关闭；`audit.enabled !== true` 时所有方法为空操作且不创建目录。目录解析：
+  `audit.path` 非空时展开 `~` 并 resolve；否则 `$DSH_HOME/state/dsh-hooks/audit`
+  （缺省 `~/.dsh/state/dsh-hooks/audit`）。
+- 文件名 `audit-<profile>-<YYYY-MM-DD>-<part>.jsonl`，日期按 UTC，profile 来自
+  `options.profile ?? env.DSH_PROFILE ?? 'default'` 并净化非法字符。目录 `0700`，
+  文件 `0600`（`openSync` 后 `chmod`/`fchmod`）。
+- `record(sessionId, event)` 同步构造并排队串行追加一行 JSON：`v:1`、`at`、
+  `sessionId`、`profile`、可选 `id`、`event`、可选 `subject`（120 字符截断）、
+  `outcome`、`durationMs`、可选 `reason`（400 字符截断，`includeReason:false`
+  省略）、`runs` 最多 64 项（`hook` 80 字符截断、`outcome`、`durationMs`、可选
+  `code`/`timedOut`/`reason`）。不写提示词、工具输入或 stdout。写失败只 `warn`
+  一次并吞掉，不影响 hook。
+- 轮转：当前文件写入前若 `size > 0 && size + lineBytes > maxFileBytes` 则关闭并
+  打开 `part + 1`；跨 UTC 日期切新文件；单条记录本身超过上限时独占一个文件。
+- `query({sessionId, limit, before})` 读取匹配 `^audit-.*\.jsonl$` 的文件，容忍
+  坏行/非 v1，按 `sessionId` 和 `at < before` 过滤，按 `at` 降序返回
+  `{ entries, hasMore, nextBefore? }`，`before` 为排他上界；`limit` 限制在
+  1..200。
+- `prune()` 按 mtime 删除超过 `retentionDays` 的文件（跳过当前打开文件），再按
+  mtime 从旧到新删除直到总量不超过 `maxTotalBytes`（同样跳过当前打开文件）。
+  `apply()` 启动时尽力调用一次；插件销毁时 `dispose()` 等待队列并关闭句柄，幂等。
+- 路由 `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…`（`handleAuditRequest`）
+  校验参数并返回 `{ ok, enabled, sessionId, entries, hasMore, nextBefore? }`；
+  关闭时返回 `enabled:false` 空列表；每次请求扫描审计文件，成本由保留期与总量
+  上限约束。
 
 ## 配置
 
@@ -89,11 +202,13 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `enabled` | boolean | `true` | `false` 时跳过 hooks、`env` 和 `systemPrompt` |
+| `enabled` | boolean | `true` | `false` 时跳过 hooks、`env`、`systemPrompt`、通知和事件记录 |
 | `hooks` | object | `{}` | 按事件名分组的 Claude Code 形状 hooks |
 | `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入，插件销毁时恢复 |
 | `systemPrompt` | string | `''` | 内联的常驻系统提示词；空字符串不添加 section |
 | `systemPromptOrder` | number | `995` | system prompt section 的顺序 |
+| `idleNotification` | object | `{ enabled: false, delaySeconds: 60 }` | 空闲通知 |
+| `audit` | object | 见 README | 可选的持久化 JSONL 审计日志 |
 
 示例：
 
@@ -121,10 +236,21 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
       ## Toolchain policy (macOS)
       Follow the policy in ~/.dsh/AGENTS.md.
     systemPromptOrder: 995
+    idleNotification:
+      enabled: false
+      delaySeconds: 60
+    audit:
+      enabled: false
+      path: ''
+      retentionDays: 30
+      maxFileBytes: 10485760
+      maxTotalBytes: 104857600
+      includeReason: true
 ```
 
 - `matcher` 是正则或 `*`：`SessionStart` 匹配来源，工具类事件匹配工具名，
-  `SubagentStart` / `SubagentStop` 匹配 provider，`PreCompact` 匹配 `manual` / `auto`。
+  `SubagentStart` / `SubagentStop` 匹配 provider，`PreCompact` 匹配 `manual` / `auto`，
+  `Notification` 匹配 `notification_type`。
 - `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒（`async: true` 未显式指定时
   默认 600 秒上限）。
 - 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误，
@@ -137,9 +263,10 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
 - 事件上匹配的多个 hook 并行执行，重复 handler 去重；`PreToolUse` 决策优先级为
   `deny` > `ask` > allow。非法的 `type` / matcher 会在插件激活时给出警告并跳过。
 - `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
-  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env` 和提示词。
+  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env`、提示词、通知和事件记录。
 - 配置是插件行的 DSH Config，由 DSH 随插件加载。它不再来自单独的外部文件，也不会
-  在每个事件上重读。
+  在每个事件上重读。`enabled` / `hooks` / `systemPrompt` 是 `.volatile()` 字段，
+  供配置页实时读写；其余字段只在 YAML 修改。
 
 完整的示例配置见
 [`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。
@@ -150,13 +277,16 @@ Hook 通过注入的 `ctx.shell` 以 Host 权限运行，并继承 DSH 执行器
 超时、审批等）。插件 Config 中的命令和 `~/.dsh/hooks/` 下的脚本应视为可信代码。它
 不是沙箱；shell 执行失败或脚本非阻断错误默认放行，只有明确 `exit 2`、
 `permissionDecision: "deny"`，或 `onFailure: "block"` 下的超时/异常退出/非法 JSON
-才会拦截。`async: true` 在后台运行，不会阻塞当前动作。
+才会拦截。`async: true` 在后台运行，不会阻塞当前动作。审计日志默认关闭，只记录
+截断后的 hook 事件元数据（与内存视图相同），不记录提示词、工具输入或 stdout；
+文件权限 `0600`、目录 `0700`，读取路由与其他 `/api/dsh-hooks/*` 一样需要经过
+DSH 的已认证 connection。
 
 ## 关闭
 
 在 **Plugins** 中禁用/移除 `dsh-hooks`；或在 profile 的 `cordis.patch.yml` 的
-`dsh-hooks` 行 `config` 中设 `enabled: false`。后者会跳过 hooks、`env` 和
-`systemPrompt`。
+`dsh-hooks` 行 `config` 中设 `enabled: false`（或配置页取消勾选保存）。后者会跳过
+hooks、`env`、`systemPrompt`、通知和事件记录。
 
 ## 从 0.1.x 迁移
 

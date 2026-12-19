@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.5.0] - 2026-12-19
+
+### Added
+
+- **Plugins-page configuration form** at `plugins.row.config` (key
+  `@will2zhaoyc/dsh-hooks#dsh-hooks`): edits `enabled`, `hooks` (JSON), and
+  `systemPrompt` through the optional `configForms` service. `enabled`,
+  `hooks`, and `systemPrompt` are now `.volatile()` Config fields so saved
+  edits apply live. `package.json` declares the plugin-manager and settings
+  client injects, and `files` now includes `lib/`.
+- **Inline configuration validation**: `collectHookHints()` and
+  `validateHookConfig()` report path-addressed errors/warnings (unknown event,
+  invalid matcher regex, unsupported type, empty command, bad/oversized
+  timeout, invalid `onFailure` / `async` / `once`, duplicate handlers).
+  `POST /api/dsh-hooks/validate` serves the same result to the form, which
+  debounces requests for 250 ms and blocks saving on error hints, local JSON
+  errors, read-only state, or unavailable validation.
+- **`PostToolUse` / `PostToolUseFailure` output replacement** via the DSH
+  extension `hookSpecificOutput.content` (non-empty string or 1–64 content
+  blocks). The first valid replacement in config order wins, `block` still
+  wins, downstream `additionalContexts` are preserved, downstream `value` is
+  dropped with the replacement, and invalid content is a non-blocking error
+  unless `onFailure: "block"`. New outcome `replaced` in the event log,
+  session route, and panel (`Output replaced` / `已替换输出`).
+- **More `Notification` sources**: `permission_prompt` (approval handed to
+  the UI), `question` (`user-questions/request`, passed through with an
+  immediate `next()`), `idle_prompt` (`agent/status` idle plus optional
+  `idleNotification { enabled, delaySeconds }`, default off, 60 s), and
+  `error` (`agent/error`). `matcher` matches `notification_type`.
+- **SSE push for the Session panel**: `GET
+  /api/dsh-hooks/session/stream?sessionId=…&limit=…` sends a `snapshot` event
+  followed by incremental `update` events, a `: ping` comment every 20 s, and
+  cleans up on abort/cancel/backpressure. The client merges consecutive
+  revisions, reconnects on gaps with 500 ms→8 s backoff, and falls back to the
+  existing 2 s GET polling when the stream route is unavailable. The GET
+  `/api/dsh-hooks/session` route is retained.
+- **Opt-in persistent JSONL audit log** (`lib/audit-log.js`): `audit` config
+  with `enabled` (default `false`), `path`, `retentionDays` (30),
+  `maxFileBytes` (10 MiB), `maxTotalBytes` (100 MiB), and `includeReason`
+  (`true`). Writes one JSON line per hook event under
+  `$DSH_HOME/state/dsh-hooks/audit` or `audit.path` as
+  `audit-<profile>-<UTC date>-<part>.jsonl`, `0600` files in a `0700`
+  directory, with size/date rotation and retention/total-size pruning. Only
+  clipped metadata is stored (no prompts, tool inputs, or stdout). The
+  authenticated `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` route
+  returns newest-first entries with pagination.
+- `idleNotification` and `audit` Config schema sections with descriptions;
+  `collectHookHints`, `validateHookConfig`, `handleValidateRequest`,
+  `handleSessionEventsStreamRequest`, and `handleAuditRequest` exports.
+
+### Changed
+
+- `engines.dsh` is now `>=0.3.0-rc.4 <0.4.0` (volatile config fields and
+  `configForms` are DSH 0.3.0-rc.4 APIs).
+- Hook config warnings reported at apply time now include unknown events,
+  invalid matchers, duplicate handlers, and invalid/oversized timeouts via the
+  shared hint rules.
+- The Session panel hook event stream keeps the last loaded list on failure
+  and shows a retry line; the client no longer polls while the SSE stream is
+  healthy.
+- Tests grew from 51 to 78 (12 hook-runner, 43 event-handler, 12 audit module,
+  8 client module, 3 toolchain example). The 0.5.0 changes were checked with
+  `node --check`, `npm test`, and `npm run check:release` on a clean copy;
+  their live DSH pass is pending and documented in
+  [docs/HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md).
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-0.4.0-brightgreen)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.5.0-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A Host plugin for DeepSeek Harness (DSH) that implements Claude Code-shaped
@@ -19,20 +19,24 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.4.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`. The 0.4.0
-engine was checked against the DSH `0.3.0-rc.4` event API (`approval/request`,
-`tools/post-execute`, `subagent/start`, `session/event`) and live-tested on
-it. The engine has 51 automated tests (12 hook-runner, 35 event-handler, 3
-toolchain example, 1 client module). See [VERIFICATION.md](docs/VERIFICATION.md)
-for the 0.4.0 live pass and its limits.
-See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
+Current version: **0.5.0**. Supported DSH: `>=0.3.0-rc.4 <0.4.0`. The 0.5.0
+engine adds a native Plugins-page configuration form with inline validation,
+`PostToolUse` / `PostToolUseFailure` output `content` replacement, four
+`Notification` sources, a Server-Sent Events event stream for the Session
+panel, and an opt-in persistent JSONL audit log. Its APIs were checked against
+the installed DSH `0.3.0-rc.4` source; the 0.5.0 changes have unit coverage but
+their live pass is pending. See [VERIFICATION.md](docs/VERIFICATION.md) and
+[HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md) for the live-test handoff. The engine
+has 78 automated tests (12 hook-runner, 43 event-handler, 12 audit module, 8
+client module, 3 toolchain example). See [TEST-MATRIX.md](docs/TEST-MATRIX.md)
+and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Package version `@will2zhaoyc/dsh-hooks@0.4.0`:
+Package version `@will2zhaoyc/dsh-hooks@0.5.0`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.4.0
+npm install @will2zhaoyc/dsh-hooks@0.5.0
 # or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -60,11 +64,19 @@ Configure the plugin on its `dsh-hooks` line in the profile's
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | boolean | `true` | `false` skips hooks, `env`, and `systemPrompt` |
+| `enabled` | boolean | `true` | `false` skips hooks, `env`, `systemPrompt`, notifications, and event recording |
 | `hooks` | object | `{}` | Claude Code-shaped hooks keyed by event name |
 | `env` | object | `{}` | Extra environment variables, set only when the Host has not already set them and restored when the plugin is disposed |
 | `systemPrompt` | string | `''` | Inline always-on prompt; an empty string adds no section |
 | `systemPromptOrder` | number | `995` | Order of the system prompt section |
+| `idleNotification` | object | `{ enabled: false, delaySeconds: 60 }` | Emit `Notification` with `notification_type: "idle_prompt"` after the agent stays idle for `delaySeconds` |
+| `audit` | object | see below | Opt-in persistent JSONL audit log |
+| `audit.enabled` | boolean | `false` | `true` writes hook events to the audit log; the default creates no directory |
+| `audit.path` | string | `''` | Audit directory; empty uses `$DSH_HOME/state/dsh-hooks/audit` (default `~/.dsh/state/dsh-hooks/audit`) |
+| `audit.retentionDays` | number | `30` | Delete audit files older than this many days on startup |
+| `audit.maxFileBytes` | number | `10485760` | Rotate to the next part when a file would exceed this many bytes |
+| `audit.maxTotalBytes` | number | `104857600` | Delete oldest files when the audit directory exceeds this size |
+| `audit.includeReason` | boolean | `true` | Set `false` to omit clipped hook reasons from audit records |
 
 ```yaml
 - id: dsh-hooks
@@ -90,6 +102,16 @@ Configure the plugin on its `dsh-hooks` line in the profile's
       ## Toolchain policy (macOS)
       Follow the policy in ~/.dsh/AGENTS.md.
     systemPromptOrder: 995
+    idleNotification:
+      enabled: false
+      delaySeconds: 60
+    audit:
+      enabled: false
+      path: ''
+      retentionDays: 30
+      maxFileBytes: 10485760
+      maxTotalBytes: 104857600
+      includeReason: true
 ```
 
 - `hooks` values are arrays of `{ matcher, hooks }` groups, where each group's
@@ -106,8 +128,9 @@ Configure the plugin on its `dsh-hooks` line in the profile's
 - `matcher` is a regular expression or `*`; it matches the event's subject:
   source for `SessionStart`, tool name for `PreToolUse` / `PostToolUse` /
   `PostToolUseFailure` / `PermissionRequest`, provider for `SubagentStart` /
-  `SubagentStop`, and trigger (`manual` / `auto`) for `PreCompact`. Wildcard
-  events match anything.
+  `SubagentStop`, trigger (`manual` / `auto`) for `PreCompact`, and
+  `notification_type` (`permission_prompt` / `question` / `idle_prompt` /
+  `error`) for `Notification`. Wildcard events match anything.
 - `timeout` is seconds (Claude Code style); `timeoutMs` is also accepted. The
   default is 10 seconds (`async: true` alone defaults to the 600-second cap).
 - Commands run through the injected DSH shell service (`ctx.shell`) with the
@@ -128,13 +151,54 @@ Configure the plugin on its `dsh-hooks` line in the profile's
   through to the UI answerer. `tool_input` is filled from the tool call's
   earlier `PreToolUse` payload because DSH's `approval/request` payload itself
   has no arguments; `updatedInput` is not supported.
-- `systemPrompt` and `env` are DSH extensions, not Claude Code fields.
-  `systemPrompt` is inline text registered at `systemPromptOrder` (default
-  995); `env` writes only variables the Host has not already set and restores
-  them when the plugin is disposed.
+- `PostToolUse` and `PostToolUseFailure` accept a DSH extension,
+  `hookSpecificOutput.content`, to replace the tool result's content. A
+  non-empty string becomes one text block; an array of 1–64 content blocks
+  with a string `type` (text blocks need a string `text`) is passed through.
+  The first valid replacement in config order wins, `block` still wins, and
+  invalid content is a non-blocking error unless `onFailure: "block"`. The
+  downstream `tools/post-execute` waterfall is still called: a downstream
+  block still wins, downstream `additionalContexts` are preserved, and when a
+  replacement is applied the downstream `value` is dropped because DSH cannot
+  carry both `content` and `value`.
+- `Notification` fires for four `notification_type` values:
+  `permission_prompt` (an approval request handed to the UI because
+  `PermissionRequest` made no claim), `question` (a `user-questions/request`
+  prompt), `idle_prompt` (optional via `idleNotification`), and `error`
+  (`agent/error`). `matcher` matches the `notification_type`.
+- `systemPrompt`, `env`, `idleNotification`, and `audit` are DSH extensions,
+  not Claude Code fields. `systemPrompt` is inline text registered at
+  `systemPromptOrder` (default 995); `env` writes only variables the Host has
+  not already set and restores them when the plugin is disposed.
 - Configuration is part of the DSH plugin Config and is loaded by DSH with the
   plugin. The engine does not read a separate config file or re-read it per
-  event.
+  event. `enabled`, `hooks`, and `systemPrompt` are exposed as editable
+  volatile fields on the Plugins page configuration form (below).
+
+## Configuration page
+
+On the Plugins page, the `dsh-hooks` row has a **Configure** view registered at
+the `plugins.row.config` slot (key `@will2zhaoyc/dsh-hooks#dsh-hooks`). It edits
+`enabled`, the `hooks` object as JSON text, and `systemPrompt`; `env`,
+`systemPromptOrder`, `idleNotification`, and `audit` stay YAML-only and the
+form notes that. Changes are saved with one atomic config mutation fenced by
+the snapshot revision; the form is disabled while read-only, saving, or invalid.
+
+- Validation layers local JSON parsing / object checking (`hooks` must be an
+  object) with a 250 ms debounced call to `POST /api/dsh-hooks/validate`
+  (`{ "hooks": … }`). The response is `{ ok: true, valid, hints }`, where each
+  hint is `{ path, message, severity: "error" | "warning" }`. Errors block
+  saving; warnings (unknown event, duplicate handler, timeout above the
+  600 s cap) are shown but do not block. The route is registered only while
+  the optional `connection` service is available; without it the form reports
+  validation unavailable and keeps saving disabled. A malformed request body
+  returns HTTP 400.
+- Unknown hook events, invalid matcher regexes, unsupported `type` values
+  (only `command` runs), empty commands, non-positive or oversized timeouts,
+  invalid `onFailure` / `async` / `once` values, and duplicate handlers are
+  reported with a path such as `hooks.PreToolUse[0].hooks[1].timeout`.
+  `collectHookHints()` and `validateHookConfig()` expose the same rules to
+  Host code.
 
 ### Migrating from 0.1.x
 
@@ -160,10 +224,11 @@ scoped to the open Session, so switching Sessions switches the event list.
   expanding the row reveals the full stored text.
 - The list shows five rows and uses the Session panel's own fold control when
   two or more older rows remain. Outcomes are `allowed`, `blocked`, `asked`,
-  `context`, `timeout`, `error`, and `observed`. `asked` is shown as
-  “Approval requested”; it is a historical record and does not track the later
-  approval result. `async: true` hooks are recorded as a separate row when they
-  settle.
+  `context`, `replaced`, `timeout`, `error`, and `observed`. `asked` is shown
+  as “Approval requested”; it is a historical record and does not track the
+  later approval result. `replaced` records a `PostToolUse` /
+  `PostToolUseFailure` content replacement. `async: true` hooks are recorded
+  as a separate row when they settle.
 - The Host keeps a bounded in-memory log per Session: 200 events and 100
   Sessions, least recently used first out. Entries contain only the event
   name, subject, outcome, durations, hook script label, a clipped reason or
@@ -174,11 +239,21 @@ scoped to the open Session, so switching Sessions switches the event list.
   route `GET /api/dsh-hooks/session?sessionId=…&limit=…` (default 50, maximum
   200; `cache-control: no-store`). The response includes a lifetime `total`, a
   `retained` count, `counts` over the retained events, and newest-first
-  `events`. The route is registered only while the
-  optional `connection` service is available, so CLI profiles keep working.
-  The section polls every two seconds while mounted and renders nothing when
-  the Session has no events or `enabled: false`. A failed poll keeps the last
-  loaded list and shows a retry line; an initial failure shows that line
+  `events`. The route is registered only while the optional `connection`
+  service is available, so CLI profiles keep working. The section renders
+  nothing when the Session has no events or `enabled: false`.
+- Live updates use `GET /api/dsh-hooks/session/stream?sessionId=…&limit=…`
+  (`text/event-stream; charset=utf-8`, `cache-control: no-store, no-transform`,
+  `x-accel-buffering: no`). It sends an `event: snapshot` with the same payload
+  as the GET route, then one `event: update` per new hook event
+  (`ok`, `sessionId`, `event`, `total`, `retained`, `revision`, `counts`), and
+  a `: ping` comment every 20 seconds. Aborting the request, cancelling the
+  stream, or a stalled consumer closes the stream and unsubscribes. The browser
+  opens this stream and merges consecutive revisions; if the route is missing
+  (404/405/501) or is not an event stream, it falls back to polling the GET
+  route every two seconds. A revision gap reconnects for a fresh snapshot;
+  reconnects back off from 500 ms to 8 s. A stream or poll failure keeps the
+  last loaded list and shows a retry line; an initial failure shows that line
   without a list.
 
 ## Event mapping
@@ -189,9 +264,9 @@ scoped to the open Session, so switching Sessions switches the event list.
 | `UserPromptSubmit` | `agent/pre-step` | reject the prompt or append context / plain-text stdout |
 | `PreToolUse` | `tools/pre-execute` | `deny`, `ask`, or allow; **no `updatedInput` rewriting** |
 | `PermissionRequest` | `approval/request` (`prepend`) | claim approval before the UI answerer: `allow` → `allowed-once`, `deny` → `rejected`; no `updatedInput` |
-| `PostToolUse` | `tools/post-execute` (success) | block the result or append context; merges with downstream `next()` |
-| `PostToolUseFailure` | `tools/post-execute` (`isError: true`) | block or append context; only runs when configured, otherwise `PostToolUse` keeps covering failures |
-| `Notification` | `agent/error` | observe only |
+| `PostToolUse` | `tools/post-execute` (success) | block the result, append context, or replace `content` (DSH extension); calls and merges downstream `next()` |
+| `PostToolUseFailure` | `tools/post-execute` (`isError: true`) | block, append context, or replace `content`; only runs when configured, otherwise `PostToolUse` keeps covering failures |
+| `Notification` | `approval/request` UI fallback, `user-questions/request`, `agent/status` idle, `agent/error` | observe only; `notification_type` is `permission_prompt`, `question`, `idle_prompt`, or `error` |
 | `Stop` | `agent/turn-stopping` | block the stop by steering another step; `onFailure` has no effect |
 | `SubagentStart` | `subagent/start` | observe only; DSH event is emit-only |
 | `SubagentStop` | `subagent/end` | observe only; DSH event is emit-only; `onFailure` has no effect |
@@ -224,9 +299,40 @@ The JSON on stdin is Claude Code-shaped plus DSH fields:
 `SessionStart` adds `source`; `UserPromptSubmit` adds `prompt`, `turn`, `step`;
 `PermissionRequest` adds `tool_input` (from the cached `PreToolUse` call),
 `tool_use_id`, and `reason`; `PostToolUseFailure` adds `error` and
-`is_interrupt`; `SubagentStart` adds `agent_id`, `parent_session_id`,
-`agent_type`, `run_id`, `provider`, and `local`; `Stop` adds
-`stop_hook_active`; observer events add their own fields.
+`is_interrupt`; `Notification` adds `notification_type`, `title`, `message`,
+plus `tool_name` / `tool_use_id` / `reason` for `permission_prompt`,
+`question_count` / `tool_use_id` for `question`, and `turn` / `step` for
+`error`; `SubagentStart` adds `agent_id`, `parent_session_id`, `agent_type`,
+`run_id`, `provider`, and `local`; `Stop` adds `stop_hook_active`; observer
+events add their own fields.
+
+## Audit log
+
+The persistent audit log is disabled by default (`audit.enabled: false`) and
+creates no directory while disabled. When enabled, each recorded hook event is
+appended as one JSON line to
+`audit-<profile>-<YYYY-MM-DD>-<part>.jsonl` under `audit.path` or
+`$DSH_HOME/state/dsh-hooks/audit` (default `~/.dsh/state/dsh-hooks/audit`).
+Records contain `v: 1`, `at`, `sessionId`, `profile`, optional `id`, `event`,
+optional `subject`, `outcome`, `durationMs`, optional clipped `reason`, and
+`runs` (`hook`, `outcome`, `durationMs`, optional `code` / `timedOut` /
+`reason`). They never contain prompts, tool inputs, or stdout. The directory is
+created `0700` and files `0600`; writes are serialized and a write failure
+warns once without affecting hooks. Files rotate by UTC date and
+`maxFileBytes` (a single record larger than the limit stays alone in its file),
+and `prune()` (run best-effort at startup) removes files older than
+`retentionDays` and then oldest files until `maxTotalBytes` is met, skipping
+the currently open file. `audit.includeReason: false` omits reasons.
+
+The authenticated exact route
+`GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` returns newest-first
+entries for one Session: `limit` defaults to 50 and caps at 200; `before` is an
+optional exclusive upper bound on `at`; the response is
+`{ ok, enabled, sessionId, entries, hasMore, nextBefore? }`. Corrupt lines and
+non-v1 records are skipped. While disabled it returns `enabled: false` with an
+empty list. A missing or overlong `sessionId`, or a non-numeric `before`,
+returns HTTP 400. The route scans the audit files on request, so the retention
+and total-size limits bound the read cost.
 
 ## Safety and limits
 
@@ -246,12 +352,21 @@ The JSON on stdin is Claude Code-shaped plus DSH fields:
   handler on first use per Session.
 - Hook scripts are user policy, not sandboxing. They do not inspect network
   traffic or arbitrary shell syntax.
+- The audit log is off by default. When enabled it persists hook event
+  metadata (the same clipped fields as the in-memory view: event, subject,
+  outcome, duration, hook labels, clipped reasons, timestamps, session/profile
+  ids) under the DSH state directory or `audit.path`, not prompts, tool
+  inputs, or stdout. Files are created `0600` in a `0700` directory, rotated
+  by size and UTC date, and pruned by retention days and total size. The read
+  route `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` is exposed on
+  the same authenticated Host connection as the Session routes; treat the
+  directory as sensitive operational data.
 
 ## Disable
 
 Disable or remove the bundle in **Plugins**, or set `enabled: false` in the
-plugin's DSH Config. To stop a specific hook, remove its entry or return `0`
-early.
+plugin's DSH Config (or the configuration form). To stop a specific hook,
+remove its entry or return `0` early.
 
 ## Testing
 
@@ -260,14 +375,18 @@ npm ci
 npm test
 ```
 
-51 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
+78 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
 command hooks, timeout, `once` tracking, environment, hook labels, and
-injected-shell routing), 35 event-handler cases (including parallel execution,
+injected-shell routing), 43 event-handler cases (including parallel execution,
 `onFailure`, `async`, plain-text context, `PostToolUseFailure`,
 `PermissionRequest`, `SubagentStart`, non-zero exit handling, the bounded
-event log, its session route, and live-session outcomes), 3 toolchain example
-tests, and 1 client-module test. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and
-[ISSUES.md](docs/ISSUES.md).
+event log, config validation hints, output `content` replacement, the four
+`Notification` sources, the SSE stream, the audit route, and session routes),
+12 audit-module tests (directory resolution, rotation, privacy filtering,
+query/pagination, prune, permissions, failure handling, disposal), 8
+client-module tests (slot registration, locales, config form validation/save,
+SSE merge/fallback), and 3 toolchain example tests. See
+[TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Development
 
@@ -286,6 +405,16 @@ not cover commands run directly in a terminal. See
 
 ## Versioning
 
+- `0.5.0` adds the native configuration form with inline validation, output
+  `content` replacement on `PostToolUse` / `PostToolUseFailure`, four
+  `Notification` sources (`permission_prompt`, `question`, `idle_prompt`,
+  `error`), the SSE session event stream (with GET polling fallback), and the
+  opt-in persistent JSONL audit log with its read route. `enabled`, `hooks`,
+  and `systemPrompt` are volatile config fields; `idleNotification` and
+  `audit` are added to the Config schema. `engines.dsh` is now
+  `>=0.3.0-rc.4 <0.4.0`. Tests grew from 51 to 78. The 0.5.0 changes are
+  unit-tested; their live DSH pass is pending (see
+  [docs/HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md)).
 - `0.4.0` brings the engine closer to Claude Code on DSH-native terms:
   parallel matching hooks with dedupe; `once`, `async`, and `onFailure`
   handler fields; DSH hook environment variables; plain-text context from
