@@ -8,18 +8,20 @@
 `ctx.shell` 执行命令，把退出码和 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文
 注入。
 
-当前版本：**0.3.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`，0.3.0 已在
-`0.3.0-rc.3` 上验证。34 个自动化测试（8 hook-runner、22 event-handler、3 example、1 client）
+当前版本：**0.4.0**。支持 DSH `>=0.2.2-rc.5 <0.4.0`；0.4.0 的新增接线按本机
+`0.3.0-rc.4` 的 DSH 事件 API（`approval/request`、`tools/post-execute`、
+`subagent/start`、`session/event`）核对，最近一次完整实机验证仍是 0.1.1 在
+`0.3.0-rc.3` 上。50 个自动化测试（12 hook-runner、34 event-handler、3 example、1 client）
 与 7 条真实事件路径（0.1.1 记录）；见
 [TEST-MATRIX.md](TEST-MATRIX.md) 和 [ISSUES.md](ISSUES.md)。变更见
 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 安装
 
-包版本：`@will2zhaoyc/dsh-hooks@0.3.0`：
+包版本：`@will2zhaoyc/dsh-hooks@0.4.0`：
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.3.0
+npm install @will2zhaoyc/dsh-hooks@0.4.0
 # 或：npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -42,16 +44,18 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 
 | Claude Code | DSH | 能力 |
 |---|---|---|
-| `SessionStart` | `agent/created` | 注入 context |
-| `UserPromptSubmit` | `agent/pre-step` | 拒绝或追加 context |
-| `PreToolUse` | `tools/pre-execute` | deny / ask；不能改写参数 |
-| `PostToolUse` | `tools/post-execute` | 阻断结果或追加 context |
-| `Stop` | `agent/turn-stopping` | 通过 steer 继续；带防循环 |
-| `SubagentStop` | `subagent/end` | 只能观察 |
+| `SessionStart` | `agent/created` | 注入 `additionalContext` 或纯文本 stdout；不能阻止创建 |
+| `UserPromptSubmit` | `agent/pre-step` | 拒绝提示词，或追加 context / 纯文本 stdout |
+| `PreToolUse` | `tools/pre-execute` | deny / ask / allow；不能改写参数 |
+| `PermissionRequest` | `approval/request`（`prepend`） | 在 UI 审批前裁决：`allow` → `allowed-once`，`deny` → `rejected`；不支持 `updatedInput` |
+| `PostToolUse` | `tools/post-execute`（成功） | 阻断结果或追加 context；调用并合并下游 `next()` 决策 |
+| `PostToolUseFailure` | `tools/post-execute`（`isError: true`） | 阻断或追加 context；仅在已配置时运行，否则仍由 `PostToolUse` 覆盖失败调用 |
+| `Stop` | `agent/turn-stopping` | 通过 steer 继续；带防循环；`onFailure` 无效 |
+| `SubagentStart` | `subagent/start` | 只能观察；DSH 事件为 emit-only |
+| `SubagentStop` | `subagent/end` | 只能观察；DSH 事件为 emit-only；`onFailure` 无效 |
 | `PreCompact` | `compaction/start` | 只能观察 |
 | `SessionEnd` | `session/disposed` | 只能观察 |
 | `Notification` | `agent/error` | 只能观察 |
-| `PermissionRequest` | v1 未接线 | 用 PreToolUse 的 ask |
 
 ## 配置
 
@@ -93,12 +97,30 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
     systemPromptOrder: 995
 ```
 
-- `matcher` 是正则或 `*`；`PreToolUse`/`PostToolUse` 匹配工具名，`SessionStart`
-  匹配来源。
-- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒。
+- `hooks` 的值是 `{ matcher, hooks }` 分组数组。每个 handler 为
+  `{ type: "command", command, timeout? }`，还支持可选字段：`once`（每个会话最多运行一次）、
+  `async`（后台运行，不参与决策）、`onFailure`（默认 `"continue"`；设为 `"block"` 时，
+  超时、异常退出码或非法 JSON 都按阻断处理）。不支持的 `type`（例如 `prompt`）和非法
+  matcher 正则会跳过并给出警告。
+- 匹配的 hook 并行执行，重复的 command handler 会去重，决策按配置顺序汇总；
+  `PreToolUse` 取最严格的决策：`deny` > `ask` > allow。`async: true` 不参与决策，
+  完成后在会话面板中单独记一行事件。
+- `matcher` 是正则或 `*`：`SessionStart` 匹配来源，`PreToolUse` / `PostToolUse` /
+  `PostToolUseFailure` / `PermissionRequest` 匹配工具名，`SubagentStart` /
+  `SubagentStop` 匹配 provider，`PreCompact` 匹配触发方式（`manual` / `auto`）。
+- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒（仅 `async: true` 时默认用
+  600 秒上限）。
 - 命令通过注入的 `ctx.shell` 执行，cwd 是会话目录，stdin 是 JSON 事件，并带
-  `DSH_HOOKS=1`；shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
-- 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误。
+  `DSH_HOOKS=1`、`DSH_HOOK_EVENT`、`DSH_HOOK_SESSION_ID`、`DSH_PROJECT_DIR`；
+  shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
+- 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码是非阻断错误，
+  除非配置了 `onFailure: "block"`。`SessionStart` 与 `UserPromptSubmit` 的纯文本
+  stdout 会按 Claude Code 语义注入上下文。
+- `PermissionRequest` 读取 `hookSpecificOutput.decision.behavior`（`"allow"` 或
+  `"deny"` + `message`）：allow 直接以 `allowed-once` 认领本次审批，deny 返回
+  `rejected`；没有决策或退出码 `2`（按 Claude Code 约定不视为决策）时继续交给 UI 审批。
+  `tool_input` 从之前缓存的 `PreToolUse` 调用补齐，因为 DSH 的 `approval/request`
+  本身不带参数；`updatedInput` 不支持。
 - `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
   变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env` 和提示词。
 - 配置由 DSH 随插件加载，不再读取单独的外部文件，也不在每个事件重读。
@@ -118,7 +140,8 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
   退出码，以及截断后的原因或注入的上下文；完整存储文本随展开显示。
 - 列表显示 5 条，剩余 2 条及以上时使用会话面板自带的折叠控件。结果取值为
   `allowed`、`blocked`、`asked`、`context`、`timeout`、`error`、`observed`。
-  `asked` 显示为“已请求确认”，是历史记录，不跟踪之后审批的实际结果。
+  `asked` 显示为“已请求确认”，是历史记录，不跟踪之后审批的实际结果；
+  `async: true` 的 hook 在完成后单独记一行。
 - Host 为每个会话保存有上限的内存日志：200 条事件、100 个会话（最近最少使用
   的会话先淘汰）。条目只包含事件名、对象、结果、耗时、hook 脚本名、截断后的
   原因或上下文（400 字符）和时间戳，不保留提示词、工具输入或 stdout。日志在
@@ -132,6 +155,14 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
   上次加载的列表并显示带“重试”的提示；首次加载失败则只显示该提示。
 
 ## 版本历史
+
+0.4.0 补齐与 Claude Code 对齐、且 DSH 事件模型支持的能力：并行执行与 handler 去重、
+`once` / `async` / `onFailure` 字段、DSH hook 环境变量、`SessionStart` /
+`UserPromptSubmit` 纯文本上下文、`PostToolUseFailure`、接入 `approval/request` 的
+`PermissionRequest`（带缓存的 `tool_input`）、`SubagentStart`，并修复 `PostToolUse`
+注入 context 时跳过下游 `tools/post-execute` 决策的问题。测试从 34 个增至 50 个。
+已知边界不变：`updatedInput` 仍无法改写；`SubagentStart` / `SubagentStop` /
+`PreCompact` / `SessionEnd` / `Notification` 只能观察。
 
 0.3.0 在会话面板中加入钩子事件分区，并增加每会话有界的 Hook 事件内存日志与
 需要认证的会话路由；hook 决策与配置保持不变。

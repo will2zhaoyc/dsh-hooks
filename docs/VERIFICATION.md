@@ -1,10 +1,43 @@
 # Verification
 
-Date: 2026-12-16 (Asia/Shanghai)
-Version: `0.3.0`
+Date: 2026-12-19 (Asia/Shanghai)
+Version: `0.4.0`
 Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
+
+## 0.4.0 引擎升级（未实机运行）
+
+Checked against the installed DSH `0.3.0-rc.4` source extracted from the app
+bundle (`dsh-cordis-host-runner/src/api-catalog.ts`, `dsh-tools/src/contracts.ts`,
+`dsh-user-approval/src/index.ts`, `dsh-subagent/src/types.ts`). No DSH process
+was restarted and no live session was run for this release.
+
+| Check | Result |
+|---|---|
+| Syntax | `node --check index.js` and `node --check client.js` pass |
+| Unit suite | 50 tests, 50 pass (12 hook-runner, 34 event-handler, 3 toolchain example, 1 client module) |
+| `approval/request` shape | waterfall `(req, next)` → `ApprovalOutcome` (`'allowed-once'` / `'rejected'`); `req` has `agent`, `toolName`, `callId`, `reason`, no arguments; listener registered with `{ prepend: true }` |
+| `tools/post-execute` shape | waterfall `(exec, result, next)` → `PostToolDecision`; result has `isError`, `content`, `value`, `error.message`; contexts merge with `decision.additionalContexts` |
+| `subagent/start` shape | emit-only with `id`, `parentSessionId`, `runId`, `provider`, `local` |
+| `session/event` `compaction/start` | data has `compactionId` and optional `sourceCommandId`; used to derive `manual` / `auto` trigger matcher |
+| Release check | `npm run check:release` still requires a clean working tree before publishing |
+
+### Pending live checks for 0.4.0
+
+- `PermissionRequest`: trigger a tool `ask`, confirm an allow hook returns
+  without the approval dialog and a deny hook rejects with `HOOK_DENIED`-style
+  tool feedback; confirm no-decision falls back to the UI.
+- `PostToolUseFailure`: run a failing bash command with both `PostToolUse` and
+  `PostToolUseFailure` hooks and confirm only the failure hook fires and sees
+  `error`.
+- `SubagentStart`: launch a child subagent and confirm the observer payload has
+  child `session_id`, `parent_session_id`, `run_id`, and `provider`.
+- `async: true` / `once: true`: confirm the Session panel records the async
+  completion row after the action and that a `once` hook disappears after its
+  first run in a Session.
+- `onFailure: "block"`: point `PreToolUse` at a timed-out or exit-1 script and
+  confirm the tool is denied.
 
 ## 0.3.0 会话面板钩子事件
 
@@ -87,23 +120,31 @@ npm ci
 npm test
 ```
 
-Result: 34 tests, 34 pass, 0 fail: 8 hook-runner, 22 event-handler, 3
+Result: 50 tests, 50 pass, 0 fail: 12 hook-runner, 34 event-handler, 3
 toolchain-example tests, and 1 client-module test. Coverage includes matchers,
-hook flattening,
+hook flattening/dedupe/config warnings, `once` tracking,
 JSON/decision parsing, command-hook stdin/stdout, exit codes, timeout killing,
-routing through the injected shell service, native Config defaults/schema,
-`env`/`systemPrompt`, disposal cleanup, the bounded event log, the session
-events route, and SessionStart/SubagentStop recording. See
+routing through the injected shell service, DSH hook environment variables,
+`onFailure:"block"`, parallel execution and precedence, `async` background
+hooks, plain-text context, `PostToolUseFailure` and its fallback,
+`PostToolUse` waterfall merging, `PermissionRequest` (allow/deny/delegate,
+cached `tool_input`, `prepend`), `SubagentStart`, native Config
+defaults/schema, `env`/`systemPrompt`, disposal cleanup, the bounded event
+log, the session events route, and SessionStart/SubagentStop recording. See
 [TEST-MATRIX.md](TEST-MATRIX.md) and [ISSUES.md](ISSUES.md).
 
 ## Capability gaps (current DSH seams)
 
-- `PreToolUse` cannot rewrite `tool_input`; DSH logs arguments before policy.
-- `SubagentStop`, `PreCompact`, `SessionEnd`, and `Notification` are observer-only
-  because their DSH events are emit-only or lack a pre-waterfall.
-- `PermissionRequest` is not wired separately in v1; use `PreToolUse` `ask`.
+- `PreToolUse` and `PermissionRequest` cannot rewrite `tool_input` /
+  `updatedInput`; DSH logs arguments before policy and `approval/request`
+  returns an outcome only.
+- `SubagentStart`, `SubagentStop`, `PreCompact`, `SessionEnd`, and
+  `Notification` are observer-only because their DSH events are emit-only or
+  lack a pre-waterfall.
 - `Stop` is implemented via `agent/turn-stopping` + `agent.steer`, with a
   two-attempt loop guard; live-tested with `stop_hook_active:false` → `true`.
+- `async: true` hooks cannot decide or inject context; `onFailure` has no
+  effect on `Stop` / `SubagentStop`.
 
 ## Historical: 0.1.1 (2026-12-14)
 

@@ -8,6 +8,8 @@ const MAX_TIMEOUT_MS = 600_000
 const MAX_OUTPUT_BYTES = 256 * 1024
 const MAX_EVENTS_PER_SESSION = 200
 const MAX_TRACKED_SESSIONS = 100
+const MAX_TRACKED_CALLS = 200
+const MAX_ONCE_SESSIONS = 200
 const MAX_STORED_TEXT = 400
 const HOOK_OUTCOMES = new Set([
   'allowed',
@@ -45,21 +47,86 @@ export function matchMatcher(matcher, value) {
   }
 }
 
-/** Flatten the matching command hooks for one event. */
+function hookIdentity(hook) {
+  return JSON.stringify([
+    hook?.type,
+    hook?.command,
+    hook?.timeout,
+    hook?.timeoutMs,
+    hook?.async === true,
+    hook?.once === true,
+    hook?.onFailure,
+  ])
+}
+
+/** Flatten the matching command hooks for one event, dropping duplicate handlers. */
 export function hookCommandsFor(config, event, matchValue) {
   const entries = config?.hooks?.[event]
   if (!Array.isArray(entries)) return []
   const commands = []
+  const seen = new Set()
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object' || !matchMatcher(entry.matcher, matchValue)) continue
     if (!Array.isArray(entry.hooks)) continue
     for (const hook of entry.hooks) {
       if (hook && hook.type === 'command' && typeof hook.command === 'string' && hook.command.trim()) {
+        const key = hookIdentity(hook)
+        if (seen.has(key)) continue
+        seen.add(key)
         commands.push(hook)
       }
     }
   }
   return commands
+}
+
+/** Human-readable warnings for malformed hook configuration entries. */
+export function hookConfigWarnings(config) {
+  const warnings = []
+  const hooks = config?.hooks
+  if (hooks === undefined || hooks === null) return warnings
+  if (typeof hooks !== 'object' || Array.isArray(hooks)) {
+    warnings.push('config.hooks must be an object keyed by event name')
+    return warnings
+  }
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) {
+      warnings.push(`hooks.${event} must be an array of matcher groups`)
+      continue
+    }
+    entries.forEach((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        warnings.push(`hooks.${event}[${index}] must be an object with matcher and hooks`)
+        return
+      }
+      if (typeof entry.matcher === 'string' && entry.matcher !== '' && entry.matcher !== '*') {
+        try {
+          new RegExp(entry.matcher)
+        } catch {
+          warnings.push(`hooks.${event}[${index}].matcher is not a valid regular expression`)
+        }
+      }
+      if (!Array.isArray(entry.hooks)) {
+        warnings.push(`hooks.${event}[${index}].hooks must be an array`)
+        return
+      }
+      entry.hooks.forEach((hook, hookIndex) => {
+        const where = `hooks.${event}[${index}].hooks[${hookIndex}]`
+        if (!hook || typeof hook !== 'object' || Array.isArray(hook)) {
+          warnings.push(`${where} must be an object`)
+          return
+        }
+        if (hook.type !== 'command') {
+          warnings.push(`${where}.type "${String(hook.type)}" is not supported; only "command" runs`)
+          return
+        }
+        if (typeof hook.command !== 'string' || !hook.command.trim()) {
+          warnings.push(`${where}.command must be a non-empty string`)
+        }
+      })
+    })
+  }
+  return warnings
 }
 
 /** Parse a hook's stdout as JSON; anything else is ignored. */
@@ -87,7 +154,23 @@ function hookTimeoutMs(hook) {
   if (Number.isFinite(explicit) && explicit > 0) return Math.min(explicit, MAX_TIMEOUT_MS)
   const seconds = Number(hook?.timeout)
   if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, MAX_TIMEOUT_MS)
+  // Background (`async: true`) hooks behave like Claude Code's background
+  // command hooks: no short interactive deadline unless one is configured.
+  if (hook?.async === true) return MAX_TIMEOUT_MS
   return DEFAULT_TIMEOUT_MS
+}
+
+function hookEnv(payload, cwd) {
+  const env = { DSH_HOOKS: '1' }
+  if (typeof payload?.hook_event_name === 'string' && payload.hook_event_name) {
+    env.DSH_HOOK_EVENT = payload.hook_event_name
+  }
+  if (typeof payload?.session_id === 'string' && payload.session_id) {
+    env.DSH_HOOK_SESSION_ID = payload.session_id
+  }
+  const directory = safeCwd(cwd)
+  if (directory) env.DSH_PROJECT_DIR = directory
+  return env
 }
 
 function safeCwd(cwd) {
@@ -105,7 +188,7 @@ export async function runHook(hook, payload, cwd, shell) {
     onExpiry: 'kill',
     stdoutMaxBytes: MAX_OUTPUT_BYTES,
     stdin: JSON.stringify(payload ?? {}),
-    env: { DSH_HOOKS: '1' },
+    env: hookEnv(payload, cwd),
   }
   try {
     const spec = shell.resolve(request)
@@ -128,12 +211,116 @@ export async function runHook(hook, payload, cwd, shell) {
   }
 }
 
-async function runHooks(config, event, matchValue, payload, cwd, shell) {
-  const results = []
-  for (const hook of hookCommandsFor(config, event, matchValue)) {
-    results.push({ ...(await runHook(hook, payload, cwd, shell)), hook })
+/**
+ * Remember which `once: true` hooks already ran per session. A hook marked
+ * once is consumed at selection time, so concurrent events cannot run it twice.
+ */
+export function createOnceTracker(maxSessions = MAX_ONCE_SESSIONS) {
+  const sessions = new Map()
+  const limit = Number.isFinite(maxSessions) && maxSessions > 0 ? Math.floor(maxSessions) : MAX_ONCE_SESSIONS
+  return {
+    mark(sessionId, key) {
+      if (typeof sessionId !== 'string' || sessionId === '') return true
+      let seen = sessions.get(sessionId)
+      if (seen) {
+        sessions.delete(sessionId)
+        sessions.set(sessionId, seen)
+      } else {
+        seen = new Set()
+        sessions.set(sessionId, seen)
+        while (sessions.size > limit) sessions.delete(sessions.keys().next().value)
+      }
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    },
+    clear(sessionId) {
+      sessions.delete(sessionId)
+    },
+    dispose() {
+      sessions.clear()
+    },
   }
-  return results
+}
+
+/**
+ * Run every matching hook for one event in parallel (Claude Code runs matching
+ * hooks in parallel). Results keep configuration order; `async: true` hooks are
+ * launched in the background and reported through `options.onAsyncResult`.
+ */
+async function runHooks(config, event, matchValue, payload, cwd, shell, options = {}) {
+  const { sessionId, onceTracker, onAsyncResult } = options
+  const hooks = hookCommandsFor(config, event, matchValue).filter((hook) => {
+    if (hook.once !== true || !onceTracker) return true
+    return onceTracker.mark(sessionId, `${event}\u0000${hookIdentity(hook)}`)
+  })
+  const asyncHooks = hooks.filter((hook) => hook.async === true)
+  const syncHooks = hooks.filter((hook) => hook.async !== true)
+
+  const asyncResults = asyncHooks.map((hook) => {
+    const pending = runHook(hook, payload, cwd, shell)
+      .then((result) => ({ ...result, hook }))
+      .catch((error) => ({
+        hook,
+        code: null,
+        stdout: '',
+        stderr: String(error),
+        timedOut: false,
+        durationMs: 0,
+      }))
+    if (typeof onAsyncResult === 'function') {
+      pending.then((result) => onAsyncResult(result)).catch((error) => warn(String(error)))
+    }
+    return pending
+  })
+  void Promise.allSettled(asyncResults)
+
+  return Promise.all(syncHooks.map(async (hook) => ({ ...(await runHook(hook, payload, cwd, shell)), hook })))
+}
+
+const ON_FAILURE_EVENTS = new Set([
+  'PreToolUse',
+  'UserPromptSubmit',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+])
+
+/** A stdout that looks like a JSON object but does not parse is invalid output. */
+function outputInvalid(result) {
+  const trimmed = typeof result?.stdout === 'string' ? result.stdout.trim() : ''
+  if (!trimmed.startsWith('{')) return false
+  return parseHookOutput(trimmed) === null
+}
+
+/** Whether a command run counts as a failed hook run for `onFailure`. */
+function hookFailed(result) {
+  if (result?.timedOut === true) return true
+  if (result?.code === null) return true
+  if (outputInvalid(result)) return true
+  return result?.code !== 0 && result?.code !== 2
+}
+
+/** Whether this failed/timed-out run blocks the action because of `onFailure: "block"`. */
+function failureBlocks(hook, result, event) {
+  return ON_FAILURE_EVENTS.has(event) && hook?.onFailure === 'block' && hookFailed(result)
+}
+
+function failureReason(result, event, label) {
+  const stderr = typeof result?.stderr === 'string' ? result.stderr.trim() : ''
+  if (stderr) return stderr
+  if (result?.timedOut === true) return `${event} hook timed out${label ? `: ${label}` : ''}`
+  if (outputInvalid(result)) return `${event} hook returned invalid JSON${label ? `: ${label}` : ''}`
+  if (result?.code === null) return `${event} hook failed to start${label ? `: ${label}` : ''}`
+  return `${event} hook failed with exit code ${String(result?.code)}${label ? `: ${label}` : ''}`
+}
+
+/** Non-JSON stdout on events that accept plain text as additional context. */
+function plainTextOutput(result) {
+  if (result?.code !== 0 || result?.timedOut === true) return ''
+  const text = typeof result?.stdout === 'string' ? result.stdout.trim() : ''
+  if (!text || text.startsWith('{')) return ''
+  return text
 }
 
 /** Short, display-safe name for a configured hook command. */
@@ -312,6 +499,26 @@ function recordHookEvent(eventLog, sessionId, event, subject, startedAt, runs, o
   })
 }
 
+/** Record a background (`async: true`) hook run once it settles. */
+function recordAsyncHookResult(eventLog, sessionId, event, subject, result) {
+  if (!eventLog) return
+  const run = result?.timedOut === true
+    ? runEntry(result, 'timeout', result.stderr)
+    : result?.code === 0 && !outputInvalid(result)
+      ? runEntry(result, 'observed')
+      : runEntry(result, 'error', result?.stderr || (outputInvalid(result) ? 'invalid JSON output' : undefined))
+  const outcome = run.outcome === 'observed' ? 'observed' : run.outcome
+  eventLog.record(sessionId, {
+    at: Date.now() - (Number(result?.durationMs) || 0),
+    event,
+    ...(subject ? { subject } : {}),
+    outcome,
+    durationMs: Number(result?.durationMs) || 0,
+    ...(run.reason ? { reason: run.reason } : {}),
+    runs: [run],
+  })
+}
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -352,7 +559,12 @@ function hookMessage(text, form = 'instructions') {
     id: `hook-${randomUUID()}`,
     role: 'user',
     content: [{ type: 'text', text }],
-    source: { kind: 'user', form, dshHooks: true },
+    source: {
+      kind: 'user',
+      form,
+      ...(form === 'notice' ? { summary: clipText(text, 120) || 'Hook notice' } : {}),
+      dshHooks: true,
+    },
   }
 }
 
@@ -411,6 +623,37 @@ export const inject = ['tools', 'systemPrompt', 'shell']
 export function apply(ctx, config = {}) {
   const shell = ctx.shell
   const hookEvents = createHookEventLog()
+  const onceTracker = createOnceTracker()
+  const recentCalls = new Map()
+
+  for (const message of hookConfigWarnings(config)) warn(message)
+
+  function rememberCall(exec, cwd, sessionId) {
+    if (typeof exec?.callId !== 'string' || exec.callId === '') return
+    recentCalls.delete(exec.callId)
+    recentCalls.set(exec.callId, { arguments: exec.arguments, name: exec.name, cwd, sessionId })
+    while (recentCalls.size > MAX_TRACKED_CALLS) recentCalls.delete(recentCalls.keys().next().value)
+  }
+
+  function peekCall(callId) {
+    if (typeof callId !== 'string' || callId === '') return undefined
+    return recentCalls.get(callId)
+  }
+
+  function forgetCall(callId) {
+    if (typeof callId === 'string' && callId !== '') recentCalls.delete(callId)
+  }
+
+  function clearSessionCalls(sessionId) {
+    for (const [callId, call] of recentCalls) {
+      if (call.sessionId === sessionId) recentCalls.delete(callId)
+    }
+  }
+
+  function asyncRecorder(event, subject, sessionId) {
+    return (result) => recordAsyncHookResult(hookEvents, sessionId, event, subject, result)
+  }
+
   if (config?.enabled !== false) {
     ctx.effect(() => installEnv(config))
     ctx.effect(() => installSystemPrompt(ctx, config))
@@ -443,7 +686,11 @@ export function apply(ctx, config = {}) {
       source,
       dsh_profile: process.env.DSH_PROFILE,
     }
-    const results = await runHooks(config, 'SessionStart', source, payload, cwd, shell)
+    const results = await runHooks(config, 'SessionStart', source, payload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('SessionStart', source, sessionId),
+    })
     const runs = []
     let hasContext = false
     for (const result of results) {
@@ -452,16 +699,26 @@ export function apply(ctx, config = {}) {
         runs.push(runEntry(result, 'timeout', result.stderr))
         continue
       }
+      if (result.code === null) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
       if (result.code === 2) {
         warn(`SessionStart hook blocked: ${result.stderr.trim()}`)
         runs.push(runEntry(result, 'error', result.stderr.trim()))
         continue
       }
-      const context = parseHookOutput(result.stdout)?.hookSpecificOutput?.additionalContext
-      if (typeof context === 'string' && context.trim()) {
-        agent.inject(hookMessage(context))
+      if (outputInvalid(result)) {
+        runs.push(runEntry(result, 'error', result.stderr || 'invalid JSON output'))
+        continue
+      }
+      const output = parseHookOutput(result.stdout)
+      const context = output?.hookSpecificOutput?.additionalContext
+      const text = typeof context === 'string' && context.trim() ? context : plainTextOutput(result)
+      if (text.trim()) {
+        agent.inject(hookMessage(text))
         hasContext = true
-        runs.push(runEntry(result, 'context', context))
+        runs.push(runEntry(result, 'context', text))
       } else if (result.code !== 0) {
         runs.push(runEntry(result, 'error', result.stderr))
       } else {
@@ -496,29 +753,54 @@ export function apply(ctx, config = {}) {
     const contexts = []
     const runs = []
     let blockedReason = null
-    for (const result of await runHooks(config, 'UserPromptSubmit', '*', hookPayload, cwd, shell)) {
+    const results = await runHooks(config, 'UserPromptSubmit', '*', hookPayload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('UserPromptSubmit', undefined, sessionId),
+    })
+    for (const result of results) {
+      const label = hookLabel(result.hook?.command)
+      if (failureBlocks(result.hook, result, 'UserPromptSubmit')) {
+        const reason = failureReason(result, 'UserPromptSubmit', label)
+        warn(`UserPromptSubmit hook failed: ${reason}`)
+        if (blockedReason === null) blockedReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
       if (result.timedOut) {
         warn('UserPromptSubmit hook timed out')
         runs.push(runEntry(result, 'timeout', result.stderr))
         continue
       }
-      if (result.code === 2) {
-        blockedReason = result.stderr.trim()
-        warn(`UserPromptSubmit hook blocked: ${blockedReason}`)
-        runs.push(runEntry(result, 'blocked', blockedReason))
-        break
+      if (result.code === null) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
       }
-      const output = parseHookOutput(result.stdout)
+      if (result.code === 2) {
+        const reason = result.stderr.trim()
+        warn(`UserPromptSubmit hook blocked: ${reason}`)
+        if (blockedReason === null) blockedReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      const invalid = outputInvalid(result)
+      const output = invalid ? null : parseHookOutput(result.stdout)
+      if (invalid || (result.code !== 0 && !output)) {
+        runs.push(runEntry(result, 'error', result.stderr || (invalid ? 'invalid JSON output' : undefined)))
+        continue
+      }
       if (output?.decision === 'block') {
-        warn(`UserPromptSubmit hook blocked: ${output.reason ?? 'no reason'}`)
-        blockedReason = typeof output.reason === 'string' ? output.reason : ''
-        runs.push(runEntry(result, 'blocked', blockedReason))
-        break
+        const reason = typeof output.reason === 'string' ? output.reason : ''
+        warn(`UserPromptSubmit hook blocked: ${reason || 'no reason'}`)
+        if (blockedReason === null) blockedReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
       }
       const context = output?.hookSpecificOutput?.additionalContext ?? output?.additionalContext
-      if (typeof context === 'string' && context.trim()) {
-        contexts.push(hookMessage(context))
-        runs.push(runEntry(result, 'context', context))
+      const text = typeof context === 'string' && context.trim() ? context : plainTextOutput(result)
+      if (text.trim()) {
+        contexts.push(hookMessage(text))
+        runs.push(runEntry(result, 'context', text))
       } else if (result.code !== 0) {
         runs.push(runEntry(result, 'error', result.stderr))
       } else {
@@ -543,6 +825,7 @@ export function apply(ctx, config = {}) {
     const cwd = execCwd(exec)
     const sessionId = sessionIdOf(exec.agent)
     const startedAt = Date.now()
+    rememberCall(exec, cwd, sessionId)
     const hookPayload = {
       hook_event_name: 'PreToolUse',
       session_id: sessionId,
@@ -550,113 +833,176 @@ export function apply(ctx, config = {}) {
       tool_name: exec.name,
       tool_input: exec.arguments,
       tool_use_id: exec.callId,
+      dsh_profile: process.env.DSH_PROFILE,
     }
 
     const runs = []
-    let finalDecision = null
-    for (const result of await runHooks(config, 'PreToolUse', exec.name, hookPayload, cwd, shell)) {
+    let deny = null
+    let ask = null
+    const results = await runHooks(config, 'PreToolUse', exec.name, hookPayload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('PreToolUse', exec.name, sessionId),
+    })
+    for (const result of results) {
+      const label = hookLabel(result.hook?.command)
+      if (failureBlocks(result.hook, result, 'PreToolUse')) {
+        const reason = failureReason(result, 'PreToolUse', label)
+        warn(`PreToolUse hook failed for ${exec.name}: ${reason}`)
+        if (deny === null) deny = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
       if (result.timedOut) {
         warn(`PreToolUse hook timed out for ${exec.name}`)
         runs.push(runEntry(result, 'timeout', result.stderr))
         continue
       }
-      if (result.code === 2) {
-        finalDecision = {
-          kind: 'deny',
-          reason: result.stderr.trim() || `Blocked by PreToolUse hook for ${exec.name}`,
-          info: { name: 'HookDeniedError', code: 'HOOK_DENIED' },
-        }
-        runs.push(runEntry(result, 'blocked', finalDecision.reason))
-        break
+      if (result.code === null) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
       }
-      if (result.code !== 0 && result.code !== null) {
+      if (result.code === 2) {
+        const reason = result.stderr.trim() || `Blocked by PreToolUse hook for ${exec.name}`
+        if (deny === null) deny = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      const invalid = outputInvalid(result)
+      const output = invalid ? null : parseHookOutput(result.stdout)
+      if (invalid) {
+        warn(`PreToolUse hook failed for ${exec.name}: invalid JSON output`)
+        runs.push(runEntry(result, 'error', result.stderr || 'invalid JSON output'))
+        continue
+      }
+      if (result.code !== 0 && !output) {
         warn(`PreToolUse hook failed for ${exec.name}: ${result.stderr.trim()}`)
         runs.push(runEntry(result, 'error', result.stderr))
         continue
       }
-      const parsed = permissionDecision(parseHookOutput(result.stdout))
+      const parsed = permissionDecision(output)
       if (parsed.decision === 'deny' || parsed.decision === 'block') {
-        finalDecision = {
-          kind: 'deny',
-          reason: typeof parsed.reason === 'string' && parsed.reason.trim()
-            ? parsed.reason
-            : `Blocked by PreToolUse hook for ${exec.name}`,
-          info: { name: 'HookDeniedError', code: 'HOOK_DENIED' },
-        }
-        runs.push(runEntry(result, 'blocked', finalDecision.reason))
-        break
+        const reason = typeof parsed.reason === 'string' && parsed.reason.trim()
+          ? parsed.reason
+          : `Blocked by PreToolUse hook for ${exec.name}`
+        if (deny === null) deny = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
       }
       if (parsed.decision === 'ask') {
-        finalDecision = {
-          kind: 'ask',
-          reason: typeof parsed.reason === 'string' && parsed.reason.trim()
-            ? parsed.reason
-            : `PreToolUse hook requests approval for ${exec.name}`,
-        }
-        runs.push(runEntry(result, 'asked', finalDecision.reason))
-        break
+        const reason = typeof parsed.reason === 'string' && parsed.reason.trim()
+          ? parsed.reason
+          : `PreToolUse hook requests approval for ${exec.name}`
+        if (ask === null) ask = reason
+        runs.push(runEntry(result, 'asked', reason))
+        continue
       }
-      runs.push(runEntry(result, result.code === null ? 'error' : 'allowed', result.code === null ? result.stderr : undefined))
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
+      runs.push(runEntry(result, 'allowed'))
     }
 
-    if (finalDecision) {
-      recordHookEvent(
-        hookEvents,
-        sessionId,
-        'PreToolUse',
-        exec.name,
-        startedAt,
-        runs,
-        finalDecision.kind === 'ask' ? 'asked' : 'blocked',
-        finalDecision.reason,
-      )
+    if (deny !== null) {
+      const finalDecision = {
+        kind: 'deny',
+        reason: deny,
+        info: { name: 'HookDeniedError', code: 'HOOK_DENIED' },
+      }
+      recordHookEvent(hookEvents, sessionId, 'PreToolUse', exec.name, startedAt, runs, 'blocked', deny)
+      return finalDecision
+    }
+    if (ask !== null) {
+      const finalDecision = { kind: 'ask', reason: ask }
+      recordHookEvent(hookEvents, sessionId, 'PreToolUse', exec.name, startedAt, runs, 'asked', ask)
       return finalDecision
     }
     recordHookEvent(hookEvents, sessionId, 'PreToolUse', exec.name, startedAt, runs, summarizeOutcomes(runs))
     return next()
   })
 
-  // PostToolUse — block the result or attach corrective context.
+  // PostToolUse / PostToolUseFailure — block the result or attach corrective context.
   ctx.on('tools/post-execute', async (exec, result, next) => {
     if (config?.enabled === false) return next()
     const cwd = execCwd(exec)
     const sessionId = sessionIdOf(exec.agent)
     const startedAt = Date.now()
+    forgetCall(exec.callId)
+    const isError = result?.isError === true
+    // Claude Code separates success (PostToolUse) from failure
+    // (PostToolUseFailure). When only PostToolUse is configured, keep the
+    // pre-0.4 behaviour of running it for failed calls too.
+    const hasFailureHooks = isError && hookCommandsFor(config, 'PostToolUseFailure', exec.name).length > 0
+    const eventName = hasFailureHooks ? 'PostToolUseFailure' : 'PostToolUse'
+    const errorText = isError
+      ? (typeof result?.error?.message === 'string' && result.error.message.trim()
+        ? result.error.message
+        : textOf({ content: result?.content }) || 'Tool execution failed')
+      : undefined
     const hookPayload = {
-      hook_event_name: 'PostToolUse',
+      hook_event_name: eventName,
       session_id: sessionId,
       cwd,
       tool_name: exec.name,
       tool_input: exec.arguments,
       tool_use_id: exec.callId,
+      ...(eventName === 'PostToolUseFailure' ? { error: errorText, is_interrupt: false } : {}),
       tool_response: {
-        isError: result.isError,
-        content: result.content,
-        value: result.value,
-        error: result.error,
+        isError: result?.isError,
+        content: result?.content,
+        value: result?.value,
+        error: result?.error,
       },
+      dsh_profile: process.env.DSH_PROFILE,
     }
 
     let blocked = null
     const contexts = []
     const runs = []
-    for (const hookResult of await runHooks(config, 'PostToolUse', exec.name, hookPayload, cwd, shell)) {
+    const results = await runHooks(config, eventName, exec.name, hookPayload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder(eventName, exec.name, sessionId),
+    })
+    for (const hookResult of results) {
+      const label = hookLabel(hookResult.hook?.command)
+      if (failureBlocks(hookResult.hook, hookResult, eventName)) {
+        const reason = failureReason(hookResult, eventName, label)
+        warn(`${eventName} hook failed for ${exec.name}: ${reason}`)
+        if (blocked === null) blocked = reason
+        runs.push(runEntry(hookResult, 'blocked', reason))
+        continue
+      }
       if (hookResult.timedOut) {
-        warn(`PostToolUse hook timed out for ${exec.name}`)
+        warn(`${eventName} hook timed out for ${exec.name}`)
         runs.push(runEntry(hookResult, 'timeout', hookResult.stderr))
         continue
       }
-      if (hookResult.code === 2) {
-        blocked = hookResult.stderr.trim() || `Blocked by PostToolUse hook for ${exec.name}`
-        runs.push(runEntry(hookResult, 'blocked', blocked))
-        break
+      if (hookResult.code === null) {
+        runs.push(runEntry(hookResult, 'error', hookResult.stderr))
+        continue
       }
-      const output = parseHookOutput(hookResult.stdout)
+      if (hookResult.code === 2) {
+        const reason = hookResult.stderr.trim() || `Blocked by ${eventName} hook for ${exec.name}`
+        if (blocked === null) blocked = reason
+        runs.push(runEntry(hookResult, 'blocked', reason))
+        continue
+      }
+      const invalid = outputInvalid(hookResult)
+      const output = invalid ? null : parseHookOutput(hookResult.stdout)
+      if (invalid || (hookResult.code !== 0 && !output)) {
+        runs.push(runEntry(hookResult, 'error', hookResult.stderr || (invalid ? 'invalid JSON output' : undefined)))
+        continue
+      }
       const { decision, reason } = permissionDecision(output)
       if (decision === 'deny' || decision === 'block') {
-        blocked = typeof reason === 'string' && reason.trim() ? reason : `Blocked by PostToolUse hook for ${exec.name}`
-        runs.push(runEntry(hookResult, 'blocked', blocked))
-        break
+        const blockReason = typeof reason === 'string' && reason.trim()
+          ? reason
+          : `Blocked by ${eventName} hook for ${exec.name}`
+        if (blocked === null) blocked = blockReason
+        runs.push(runEntry(hookResult, 'blocked', blockReason))
+        continue
       }
       const context = output?.hookSpecificOutput?.additionalContext ?? output?.additionalContext
       if (typeof context === 'string' && context.trim()) {
@@ -669,20 +1015,133 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    if (blocked) {
-      recordHookEvent(hookEvents, sessionId, 'PostToolUse', exec.name, startedAt, runs, 'blocked', blocked)
+    if (blocked !== null) {
+      recordHookEvent(hookEvents, sessionId, eventName, exec.name, startedAt, runs, 'blocked', blocked)
       return { kind: 'block', feedback: [{ type: 'text', text: blocked }] }
     }
     const outcome = summarizeOutcomes(runs)
-    recordHookEvent(hookEvents, sessionId, 'PostToolUse', exec.name, startedAt, runs, outcome)
-    if (contexts.length > 0) return { kind: 'accept', additionalContexts: contexts }
-    return next()
+    recordHookEvent(hookEvents, sessionId, eventName, exec.name, startedAt, runs, outcome)
+    const decision = await next()
+    if (contexts.length === 0 || decision?.kind === 'block') return decision
+    return {
+      ...decision,
+      additionalContexts: [
+        ...(Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : []),
+        ...contexts,
+      ],
+    }
   })
+
+  // PermissionRequest — claim DSH approval requests before the UI answerer.
+  // Registered with `prepend` so a hook can allow/deny without prompting.
+  ctx.on('approval/request', async (req, next) => {
+    if (config?.enabled === false) return next()
+    const agent = req?.agent
+    const sessionId = sessionIdOf(agent)
+    const cached = peekCall(req?.callId)
+    const cwd = cached?.cwd ?? cwdOf(agent)
+    const startedAt = Date.now()
+    const hookPayload = {
+      hook_event_name: 'PermissionRequest',
+      session_id: sessionId,
+      cwd,
+      tool_name: req?.toolName,
+      ...(cached && cached.arguments !== undefined ? { tool_input: cached.arguments } : {}),
+      ...(req?.callId !== undefined ? { tool_use_id: req.callId } : {}),
+      ...(req?.reason !== undefined ? { reason: req.reason } : {}),
+      dsh_profile: process.env.DSH_PROFILE,
+    }
+    const results = await runHooks(config, 'PermissionRequest', req?.toolName, hookPayload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('PermissionRequest', req?.toolName, sessionId),
+    })
+    forgetCall(req?.callId)
+
+    const runs = []
+    let denied = false
+    let denyReason
+    let allowed = false
+    for (const result of results) {
+      const label = hookLabel(result.hook?.command)
+      if (failureBlocks(result.hook, result, 'PermissionRequest')) {
+        const reason = failureReason(result, 'PermissionRequest', label)
+        warn(`PermissionRequest hook failed for ${req?.toolName}: ${reason}`)
+        denied = true
+        if (denyReason === undefined) denyReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      if (result.timedOut) {
+        warn(`PermissionRequest hook timed out for ${req?.toolName}`)
+        runs.push(runEntry(result, 'timeout', result.stderr))
+        continue
+      }
+      if (result.code === null) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
+      if (result.code === 2) {
+        // Claude Code does not read exit 2 as a PermissionRequest decision.
+        runs.push(runEntry(result, 'error', result.stderr.trim() || 'exit 2 is not a PermissionRequest decision'))
+        continue
+      }
+      const invalid = outputInvalid(result)
+      const output = invalid ? null : parseHookOutput(result.stdout)
+      if (invalid || (result.code !== 0 && !output)) {
+        runs.push(runEntry(result, 'error', result.stderr || (invalid ? 'invalid JSON output' : undefined)))
+        continue
+      }
+      const decision = output?.hookSpecificOutput?.decision ?? output?.decision
+      const behavior = decision && typeof decision === 'object' ? decision.behavior : undefined
+      if (behavior === 'deny') {
+        const reason = typeof decision.message === 'string' && decision.message.trim()
+          ? decision.message.trim()
+          : `Denied by PermissionRequest hook for ${req?.toolName}`
+        denied = true
+        if (denyReason === undefined) denyReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      if (behavior === 'allow') {
+        if (decision.updatedInput !== undefined) {
+          warn('PermissionRequest updatedInput is not supported by DSH; allowing the original tool input')
+        }
+        allowed = true
+        const note = typeof decision.message === 'string' && decision.message.trim() ? decision.message.trim() : undefined
+        runs.push(runEntry(result, 'allowed', note))
+        continue
+      }
+      if (result.code !== 0) {
+        runs.push(runEntry(result, 'error', result.stderr))
+        continue
+      }
+      runs.push(runEntry(result, 'observed'))
+    }
+
+    const outcome = denied ? 'blocked' : allowed ? 'allowed' : summarizeOutcomes(runs, 'observed')
+    recordHookEvent(
+      hookEvents,
+      sessionId,
+      'PermissionRequest',
+      req?.toolName,
+      startedAt,
+      runs,
+      outcome,
+      denied ? denyReason : undefined,
+    )
+    if (denied) return 'rejected'
+    if (allowed) return 'allowed-once'
+    return next()
+  }, { prepend: true })
 
   // Stop — a hook can force another step with a steering message.
   const stopBlocked = new Map()
   ctx.on('agent/disposed', ({ agent }) => {
-    stopBlocked.delete(sessionIdOf(agent))
+    const sessionId = sessionIdOf(agent)
+    stopBlocked.delete(sessionId)
+    onceTracker.clear(sessionId)
+    clearSessionCalls(sessionId)
   })
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     if (config?.enabled === false) return
@@ -696,40 +1155,65 @@ export function apply(ctx, config = {}) {
       cwd,
       turn,
       stop_hook_active: active,
+      dsh_profile: process.env.DSH_PROFILE,
     }
 
     const runs = []
-    let outcome = null
-    let outcomeReason
-    for (const result of await runHooks(config, 'Stop', '*', payload, cwd, shell)) {
+    let blockReason = null
+    const results = await runHooks(config, 'Stop', '*', payload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('Stop', `turn ${turn}`, sessionId),
+    })
+    for (const result of results) {
       if (result.timedOut) {
         warn('Stop hook timed out')
         runs.push(runEntry(result, 'timeout', result.stderr))
         continue
       }
-      let reason = ''
-      if (result.code === 2) reason = result.stderr.trim()
-      else {
-        const output = parseHookOutput(result.stdout)
-        if (output?.decision === 'block') reason = typeof output.reason === 'string' ? output.reason.trim() : ''
-      }
-      if (!reason) {
-        runs.push(runEntry(result, result.code !== 0 && result.code !== 2 ? 'error' : 'allowed', result.stderr))
+      if (result.code === null) {
+        runs.push(runEntry(result, 'error', result.stderr))
         continue
       }
+      if (result.code === 2) {
+        const reason = result.stderr.trim()
+        if (!reason) {
+          runs.push(runEntry(result, 'allowed'))
+          continue
+        }
+        if (blockReason === null) blockReason = reason
+        runs.push(runEntry(result, 'blocked', reason))
+        continue
+      }
+      const invalid = outputInvalid(result)
+      const output = invalid ? null : parseHookOutput(result.stdout)
+      if (invalid || (result.code !== 0 && !output)) {
+        runs.push(runEntry(result, 'error', result.stderr || (invalid ? 'invalid JSON output' : undefined)))
+        continue
+      }
+      const reason = output?.decision === 'block' && typeof output.reason === 'string' ? output.reason.trim() : ''
+      if (!reason) {
+        runs.push(runEntry(result, result.code !== 0 ? 'error' : 'allowed', result.stderr))
+        continue
+      }
+      if (blockReason === null) blockReason = reason
       runs.push(runEntry(result, 'blocked', reason))
+    }
+
+    let outcome = null
+    let outcomeReason
+    if (blockReason !== null) {
       if (active) {
         warn('Stop hook blocked twice for the same turn; allowing the stop to avoid a loop')
         stopBlocked.delete(sessionId)
         outcome = 'allowed'
         outcomeReason = 'Stop hook blocked twice; allowing the stop to avoid a loop'
-        break
+      } else {
+        stopBlocked.set(sessionId, turn)
+        agent.steer(hookMessage(blockReason, 'notice'))
+        outcome = 'blocked'
+        outcomeReason = blockReason
       }
-      stopBlocked.set(sessionId, turn)
-      agent.steer(hookMessage(reason, 'notice'))
-      outcome = 'blocked'
-      outcomeReason = reason
-      break
     }
     if (outcome === null) outcome = summarizeOutcomes(runs)
     recordHookEvent(hookEvents, sessionId, 'Stop', `turn ${turn}`, startedAt, runs, outcome, outcomeReason)
@@ -737,23 +1221,71 @@ export function apply(ctx, config = {}) {
     stopBlocked.delete(sessionId)
   })
 
+  // SubagentStart — DSH's `subagent/start` is emit-only, so this is an observer.
+  ctx.on('subagent/start', (info) => {
+    if (config?.enabled === false) return
+    const cwd = process.cwd()
+    const startedAt = Date.now()
+    const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
+    const payload = {
+      hook_event_name: 'SubagentStart',
+      session_id: info?.id,
+      agent_id: info?.id,
+      parent_session_id: info?.parentSessionId,
+      agent_type: info?.provider,
+      run_id: info?.runId,
+      provider: info?.provider,
+      local: info?.local,
+      cwd,
+      dsh_profile: process.env.DSH_PROFILE,
+    }
+    void runHooks(config, 'SubagentStart', subject ?? '*', payload, cwd, shell, {
+      sessionId: info?.id,
+      onceTracker,
+      onAsyncResult: asyncRecorder('SubagentStart', subject, info?.id),
+    })
+      .then((results) => {
+        const runs = observerRuns(results)
+        recordHookEvent(
+          hookEvents,
+          info?.id,
+          'SubagentStart',
+          subject,
+          startedAt,
+          runs,
+          summarizeOutcomes(runs, 'observed'),
+        )
+      })
+      .catch((error) => warn(String(error)))
+  })
+
   // SubagentStop — DSH's event is emit-only, so this is an observer.
   ctx.on('subagent/end', (info) => {
     if (config?.enabled === false) return
     const cwd = process.cwd()
     const startedAt = Date.now()
+    const subject = typeof info?.provider === 'string' && info.provider ? info.provider : undefined
     const payload = {
       hook_event_name: 'SubagentStop',
       session_id: info?.id,
+      agent_id: info?.id,
       parent_session_id: info?.parentSessionId,
+      agent_type: info?.provider,
       run_id: info?.runId,
       provider: info?.provider,
       local: info?.local,
       cwd,
       stop_reason: info?.stopReason,
       last_assistant_message: Array.isArray(info?.lastAssistantMessage) ? info.lastAssistantMessage : undefined,
+      dsh_profile: process.env.DSH_PROFILE,
     }
-    void runHooks(config, 'SubagentStop', '*', payload, cwd, shell)
+    const pending = runHooks(config, 'SubagentStop', subject ?? '*', payload, cwd, shell, {
+      sessionId: info?.id,
+      onceTracker,
+      onAsyncResult: asyncRecorder('SubagentStop', typeof info?.stopReason === 'string' ? info.stopReason : undefined, info?.id),
+    })
+    onceTracker.clear(info?.id)
+    pending
       .then((results) => {
         const runs = observerRuns(results)
         recordHookEvent(
@@ -783,8 +1315,13 @@ export function apply(ctx, config = {}) {
       trigger,
       compaction_id: event?.data?.compactionId,
       source_command_id: event?.data?.sourceCommandId,
+      dsh_profile: process.env.DSH_PROFILE,
     }
-    void runHooks(config, 'PreCompact', '*', payload, cwd, shell)
+    void runHooks(config, 'PreCompact', trigger, payload, cwd, shell, {
+      sessionId: payload.session_id,
+      onceTracker,
+      onAsyncResult: asyncRecorder('PreCompact', trigger, payload.session_id),
+    })
       .then((results) => {
         const runs = observerRuns(results)
         recordHookEvent(
@@ -810,8 +1347,16 @@ export function apply(ctx, config = {}) {
       session_id: session?.id ?? session?.header?.id,
       cwd,
       reason: 'disposed',
+      dsh_profile: process.env.DSH_PROFILE,
     }
-    void runHooks(config, 'SessionEnd', '*', payload, cwd, shell)
+    const pending = runHooks(config, 'SessionEnd', '*', payload, cwd, shell, {
+      sessionId: payload.session_id,
+      onceTracker,
+      onAsyncResult: asyncRecorder('SessionEnd', 'disposed', payload.session_id),
+    })
+    onceTracker.clear(payload.session_id)
+    clearSessionCalls(payload.session_id)
+    pending
       .then((results) => {
         const runs = observerRuns(results)
         recordHookEvent(
@@ -840,8 +1385,13 @@ export function apply(ctx, config = {}) {
       turn,
       step,
       message: error instanceof Error ? error.message : String(error),
+      dsh_profile: process.env.DSH_PROFILE,
     }
-    void runHooks(config, 'Notification', '*', payload, cwd, shell)
+    void runHooks(config, 'Notification', '*', payload, cwd, shell, {
+      sessionId,
+      onceTracker,
+      onAsyncResult: asyncRecorder('Notification', undefined, sessionId),
+    })
       .then((results) => {
         const runs = observerRuns(results)
         recordHookEvent(

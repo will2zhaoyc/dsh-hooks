@@ -50,6 +50,22 @@ process.stderr.write('KEEP_GOING\\n')
 process.exit(2)`
 }
 
+function permissionScript(behavior, message) {
+  return `import { appendFileSync, readFileSync } from 'node:fs'
+const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
+if (process.env.DSH_HOOKS_TEST_LOG) appendFileSync(process.env.DSH_HOOKS_TEST_LOG, JSON.stringify(input) + '\\n')
+process.stdout.write(JSON.stringify({
+  hookSpecificOutput: {
+    hookEventName: 'PermissionRequest',
+    decision: { behavior: ${JSON.stringify(behavior)}, message: ${JSON.stringify(message)} },
+  },
+}))`
+}
+
+function plainScript(text) {
+  return `process.stdout.write(${JSON.stringify(`${text}\n`)})`
+}
+
 function createHarness(configOrFactory) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-events-'))
   const config = typeof configOrFactory === 'function' ? configOrFactory(dir) : configOrFactory
@@ -57,6 +73,7 @@ function createHarness(configOrFactory) {
   const shell = createTestShell()
 
   const handlers = new Map()
+  const handlerOptions = new Map()
   const effects = []
   const routes = new Map()
   let promptSection
@@ -66,8 +83,9 @@ function createHarness(configOrFactory) {
       effects.push(cleanup)
       return cleanup
     },
-    on(name, fn) {
+    on(name, fn, options) {
       handlers.set(name, fn)
+      handlerOptions.set(name, options)
       return () => handlers.delete(name)
     },
     shell,
@@ -98,6 +116,7 @@ function createHarness(configOrFactory) {
   return {
     dir,
     handlers,
+    handlerOptions,
     shell,
     promptSection: () => promptSection,
     route: (path) => routes.get(path),
@@ -115,12 +134,12 @@ function createHarness(configOrFactory) {
   }
 }
 
-function makeAgent(cwd) {
+function makeAgent(cwd, id = 'session-1') {
   const injected = []
   const steered = []
   return {
     agent: {
-      session: { id: 'session-1', header: { cwd } },
+      session: { id, header: { cwd } },
       inject: (message) => injected.push(message),
       steer: (message) => steered.push(message),
     },
@@ -129,8 +148,8 @@ function makeAgent(cwd) {
   }
 }
 
-function makeExec(name, args, agent) {
-  return { name, arguments: args, agent, callId: 'call-1' }
+function makeExec(name, args, agent, callId = 'call-1') {
+  return { name, arguments: args, agent, callId }
 }
 
 function readLog(file) {
@@ -781,4 +800,465 @@ test('Config schema provides native defaults', () => {
 
 test('Config schema rejects malformed hook maps', () => {
   assert.throws(() => Config({ hooks: { PreToolUse: 'not-an-array' } }))
+})
+
+test('matching hooks run in parallel', async (t) => {
+  const h = createHarness({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [
+            { type: 'command', command: 'sleep 0.3; true' },
+            { type: 'command', command: 'sleep 0.3; exit 0' },
+          ],
+        },
+      ],
+    },
+  })
+  t.after(() => h.dispose())
+
+  const started = Date.now()
+  const result = await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'x' }, makeAgent(h.dir).agent),
+    async () => ({ kind: 'allow' }),
+  )
+  const elapsed = Date.now() - started
+  assert.equal(result.kind, 'allow')
+  assert.ok(elapsed < 520, `expected parallel execution, took ${elapsed}ms`)
+  const events = await readSessionEvents(h, 'session-1')
+  assert.equal(events.body.events[0].runs.length, 2)
+})
+
+test('PreToolUse precedence is deny over ask over allow', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [
+            { type: 'command', command: writeScript(dir, 'ask.mjs', decisionScript('ask')) },
+            { type: 'command', command: writeScript(dir, 'deny.mjs', DENY) },
+            { type: 'command', command: 'true' },
+          ],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const denied = await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'x' }, makeAgent(h.dir).agent),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(denied.kind, 'deny')
+  assert.match(denied.reason, /DENY_REASON/)
+
+  const events = await readSessionEvents(h, 'session-1')
+  assert.equal(events.body.events[0].outcome, 'blocked')
+  assert.deepEqual(events.body.events[0].runs.map((run) => run.outcome), ['asked', 'blocked', 'allowed'])
+})
+
+test('once hooks run once per session and again for another session', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: writeScript(dir, 'deny.mjs', DENY), once: true }],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const first = makeAgent(h.dir, 'session-1')
+  const second = makeAgent(h.dir, 'session-2')
+  const next = async () => ({ kind: 'allow' })
+
+  const denied = await h.invoke('tools/pre-execute', makeExec('bash', { command: 'x' }, first.agent), next)
+  assert.equal(denied.kind, 'deny')
+
+  const skipped = await h.invoke('tools/pre-execute', makeExec('bash', { command: 'x' }, first.agent), next)
+  assert.equal(skipped.kind, 'allow')
+  assert.equal((await readSessionEvents(h, 'session-1')).body.total, 1)
+
+  const deniedAgain = await h.invoke('tools/pre-execute', makeExec('bash', { command: 'x' }, second.agent), next)
+  assert.equal(deniedAgain.kind, 'deny')
+})
+
+test('onFailure:block turns timeouts, bad exits, and invalid JSON into denials', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'slow',
+          hooks: [{
+            type: 'command',
+            command: writeScript(dir, 'slow.mjs', 'setTimeout(() => process.exit(0), 3000)'),
+            timeoutMs: 100,
+            onFailure: 'block',
+          }],
+        },
+        {
+          matcher: 'exit',
+          hooks: [{ type: 'command', command: 'echo EXIT_FAILURE >&2; exit 1', onFailure: 'block' }],
+        },
+        {
+          matcher: 'badjson',
+          hooks: [{ type: 'command', command: 'printf "{oops"; exit 0', onFailure: 'block' }],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const next = async () => ({ kind: 'allow' })
+  const agent = makeAgent(h.dir).agent
+  const slow = await h.invoke('tools/pre-execute', makeExec('slow', {}, agent), next)
+  assert.equal(slow.kind, 'deny')
+  assert.match(slow.reason, /timed out/)
+
+  const failed = await h.invoke('tools/pre-execute', makeExec('exit', {}, agent), next)
+  assert.equal(failed.kind, 'deny')
+  assert.match(failed.reason, /EXIT_FAILURE/)
+
+  const invalid = await h.invoke('tools/pre-execute', makeExec('badjson', {}, agent), next)
+  assert.equal(invalid.kind, 'deny')
+  assert.match(invalid.reason, /invalid JSON/)
+})
+
+test('async hooks do not block and are recorded when they finish', async (t) => {
+  const h = createHarness({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: 'sleep 0.25; exit 0', async: true }],
+        },
+      ],
+    },
+  })
+  t.after(() => h.dispose())
+
+  const started = Date.now()
+  const result = await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'x' }, makeAgent(h.dir).agent),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(result.kind, 'allow')
+  assert.ok(Date.now() - started < 220, 'async hook should not delay the action')
+
+  const logged = await waitForSessionEvents(h, 'session-1', (body) => body.total === 1)
+  assert.equal(logged.body.events[0].event, 'PreToolUse')
+  assert.equal(logged.body.events[0].outcome, 'observed')
+  assert.equal(logged.body.events[0].runs[0].outcome, 'observed')
+})
+
+test('plain-text stdout adds context for SessionStart and UserPromptSubmit', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      SessionStart: [
+        { matcher: '*', hooks: [{ type: 'command', command: writeScript(dir, 'plain-start.mjs', plainScript('PLAIN_START')) }] },
+      ],
+      UserPromptSubmit: [
+        { matcher: '*', hooks: [{ type: 'command', command: writeScript(dir, 'plain-prompt.mjs', plainScript('PLAIN_PROMPT')) }] },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const { agent, injected } = makeAgent(h.dir)
+  await h.invoke('agent/created', { agent, source: 'startup' })
+  assert.equal(injected.length, 1)
+  assert.equal(injected[0].content[0].text, 'PLAIN_START')
+
+  const userMessage = {
+    id: 'u1',
+    role: 'user',
+    content: [{ type: 'text', text: 'hello' }],
+    source: { kind: 'user' },
+  }
+  const entered = await h.invoke(
+    'agent/pre-step',
+    { agent, messages: [userMessage], turn: 1, step: 1 },
+    async () => ({ kind: 'enter', messages: [userMessage] }),
+  )
+  assert.equal(entered.kind, 'enter')
+  assert.equal(entered.messages.length, 2)
+  assert.equal(entered.messages[1].content[0].text, 'PLAIN_PROMPT')
+})
+
+test('PostToolUseFailure runs for failed calls and PostToolUse for successful calls', async (t) => {
+  const log = join(tmpdir(), `dsh-hooks-post-failure-${process.pid}-${Date.now()}.log`)
+  process.env.DSH_HOOKS_TEST_LOG = log
+  t.after(() => {
+    delete process.env.DSH_HOOKS_TEST_LOG
+    try {
+      rmSync(log, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+  })
+
+  const h = createHarness((dir) => {
+    const command = writeScript(dir, 'log.mjs', logScript())
+    return {
+      hooks: {
+        PostToolUse: [{ matcher: 'bash', hooks: [{ type: 'command', command }] }],
+        PostToolUseFailure: [{ matcher: 'bash', hooks: [{ type: 'command', command }] }],
+      },
+    }
+  })
+  t.after(() => h.dispose())
+
+  const agent = makeAgent(h.dir).agent
+  const failed = await h.invoke(
+    'tools/post-execute',
+    makeExec('bash', { command: 'false' }, agent),
+    { isError: true, error: { message: 'BOOM' }, content: [{ type: 'text', text: 'BOOM' }] },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(failed.kind, 'accept')
+
+  const succeeded = await h.invoke(
+    'tools/post-execute',
+    makeExec('bash', { command: 'true' }, agent),
+    { isError: false, content: [{ type: 'text', text: 'ok' }], value: { ok: true } },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(succeeded.kind, 'accept')
+
+  const entries = readLog(log)
+  assert.deepEqual(entries.map((entry) => entry.hook_event_name), ['PostToolUseFailure', 'PostToolUse'])
+  assert.equal(entries[0].error, 'BOOM')
+  assert.equal(entries[0].is_interrupt, false)
+  assert.equal(entries[0].tool_input.command, 'false')
+  assert.equal(entries[1].tool_response.isError, false)
+
+  const events = await readSessionEvents(h, 'session-1')
+  assert.deepEqual(events.body.events.map((event) => event.event), ['PostToolUse', 'PostToolUseFailure'])
+})
+
+test('PostToolUse falls back to PostToolUse hooks when only those are configured', async (t) => {
+  const log = join(tmpdir(), `dsh-hooks-post-fallback-${process.pid}-${Date.now()}.log`)
+  process.env.DSH_HOOKS_TEST_LOG = log
+  t.after(() => {
+    delete process.env.DSH_HOOKS_TEST_LOG
+    try {
+      rmSync(log, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+  })
+
+  const h = createHarness((dir) => ({
+    hooks: {
+      PostToolUse: [
+        { matcher: 'bash', hooks: [{ type: 'command', command: writeScript(dir, 'log.mjs', logScript()) }] },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  await h.invoke(
+    'tools/post-execute',
+    makeExec('bash', { command: 'false' }, makeAgent(h.dir).agent),
+    { isError: true, error: { message: 'BOOM' }, content: [] },
+    async () => ({ kind: 'accept' }),
+  )
+
+  const entries = readLog(log)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].hook_event_name, 'PostToolUse')
+  assert.equal(entries[0].tool_response.isError, true)
+})
+
+test('PostToolUse context merges with the downstream decision', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PostToolUse: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: writeScript(dir, 'ctx.mjs', contextScript('POST_CTX')) }],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const downstream = {
+    id: 'downstream',
+    role: 'user',
+    content: [{ type: 'text', text: 'DOWNSTREAM' }],
+    source: { kind: 'user' },
+  }
+  let nextCalled = false
+  const decision = await h.invoke(
+    'tools/post-execute',
+    makeExec('bash', { command: 'x' }, makeAgent(h.dir).agent),
+    { isError: false, content: [], value: { ok: true } },
+    async () => {
+      nextCalled = true
+      return { kind: 'accept', value: { ok: true }, additionalContexts: [downstream] }
+    },
+  )
+  assert.equal(nextCalled, true)
+  assert.equal(decision.kind, 'accept')
+  assert.deepEqual(decision.value, { ok: true })
+  assert.deepEqual(decision.additionalContexts.map((message) => message.content[0].text), ['DOWNSTREAM', 'POST_CTX'])
+  assert.equal(decision.additionalContexts[1].source.summary, 'POST_CTX')
+})
+
+test('PermissionRequest hook can allow with cached tool input before the UI answerer', async (t) => {
+  const log = join(tmpdir(), `dsh-hooks-permission-allow-${process.pid}-${Date.now()}.log`)
+  process.env.DSH_HOOKS_TEST_LOG = log
+  t.after(() => {
+    delete process.env.DSH_HOOKS_TEST_LOG
+    try {
+      rmSync(log, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+  })
+
+  const h = createHarness((dir) => ({
+    hooks: {
+      PermissionRequest: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: writeScript(dir, 'permission.mjs', permissionScript('allow', 'OK_BY_HOOK')) }],
+        },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  assert.deepEqual(h.handlerOptions.get('approval/request'), { prepend: true })
+
+  const { agent } = makeAgent(h.dir)
+  await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'echo hi' }, agent, 'call-7'),
+    async () => ({ kind: 'ask' }),
+  )
+
+  let nextCalled = false
+  const outcome = await h.invoke(
+    'approval/request',
+    { agent, toolName: 'bash', callId: 'call-7', reason: 'NEEDS_APPROVAL' },
+    async () => {
+      nextCalled = true
+      return 'unavailable'
+    },
+  )
+  assert.equal(outcome, 'allowed-once')
+  assert.equal(nextCalled, false)
+
+  const entries = readLog(log)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].hook_event_name, 'PermissionRequest')
+  assert.equal(entries[0].tool_input.command, 'echo hi')
+  assert.equal(entries[0].tool_use_id, 'call-7')
+  assert.equal(entries[0].reason, 'NEEDS_APPROVAL')
+
+  const events = await readSessionEvents(h, 'session-1')
+  const permission = events.body.events.find((event) => event.event === 'PermissionRequest')
+  assert.equal(permission.outcome, 'allowed')
+  assert.equal(permission.subject, 'bash')
+})
+
+test('PermissionRequest hook can deny, and non-decisions delegate to the UI answerer', async (t) => {
+  const denied = createHarness((dir) => ({
+    hooks: {
+      PermissionRequest: [
+        {
+          matcher: 'bash',
+          hooks: [{ type: 'command', command: writeScript(dir, 'deny-permission.mjs', permissionScript('deny', 'NO_PERM')) }],
+        },
+      ],
+    },
+  }))
+  t.after(() => denied.dispose())
+
+  const agent = makeAgent(denied.dir).agent
+  let nextCalled = false
+  const rejected = await denied.invoke(
+    'approval/request',
+    { agent, toolName: 'bash', callId: 'missing' },
+    async () => {
+      nextCalled = true
+      return 'unavailable'
+    },
+  )
+  assert.equal(rejected, 'rejected')
+  assert.equal(nextCalled, false)
+
+  const delegated = createHarness((dir) => ({
+    hooks: {
+      PermissionRequest: [
+        { matcher: 'bash', hooks: [{ type: 'command', command: writeScript(dir, 'exit2.mjs', 'echo NOPE >&2; exit 2') }] },
+      ],
+    },
+  }))
+  t.after(() => delegated.dispose())
+
+  let delegatedNext = false
+  const outcome = await delegated.invoke(
+    'approval/request',
+    { agent: makeAgent(delegated.dir).agent, toolName: 'bash' },
+    async () => {
+      delegatedNext = true
+      return 'unavailable'
+    },
+  )
+  assert.equal(outcome, 'unavailable')
+  assert.equal(delegatedNext, true)
+})
+
+test('SubagentStart is observed with child identity and provider', async (t) => {
+  const log = join(tmpdir(), `dsh-hooks-subagent-start-${process.pid}-${Date.now()}.log`)
+  process.env.DSH_HOOKS_TEST_LOG = log
+  t.after(() => {
+    delete process.env.DSH_HOOKS_TEST_LOG
+    try {
+      rmSync(log, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+  })
+
+  const h = createHarness((dir) => ({
+    hooks: {
+      SubagentStart: [
+        { matcher: 'worker', hooks: [{ type: 'command', command: writeScript(dir, 'log.mjs', logScript()) }] },
+      ],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  await h.invoke('subagent/start', {
+    id: 'child-2',
+    parentSessionId: 'parent-2',
+    runId: 'run-2',
+    provider: 'worker',
+    local: true,
+  })
+
+  await waitFor(() => readLog(log).length === 1)
+  const entry = readLog(log)[0]
+  assert.equal(entry.hook_event_name, 'SubagentStart')
+  assert.equal(entry.session_id, 'child-2')
+  assert.equal(entry.agent_id, 'child-2')
+  assert.equal(entry.parent_session_id, 'parent-2')
+  assert.equal(entry.agent_type, 'worker')
+  assert.equal(entry.run_id, 'run-2')
+
+  const events = await waitForSessionEvents(h, 'child-2', (body) => body.total === 1)
+  assert.equal(events.body.events[0].event, 'SubagentStart')
+  assert.equal(events.body.events[0].subject, 'worker')
+  assert.equal(events.body.events[0].outcome, 'observed')
 })

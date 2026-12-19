@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](docs/zh.md)
 
-[![status](https://img.shields.io/badge/status-0.3.0-brightgreen)](CHANGELOG.md)
+[![status](https://img.shields.io/badge/status-0.4.0-brightgreen)](CHANGELOG.md)
 [![npm](https://img.shields.io/npm/v/@will2zhaoyc/dsh-hooks?label=npm&color=blue)](https://www.npmjs.com/package/@will2zhaoyc/dsh-hooks)
 
 A Host plugin for DeepSeek Harness (DSH) that implements Claude Code-shaped
@@ -19,18 +19,20 @@ does not rename or reinstall the plugin.
 
 ## Status
 
-Current version: **0.3.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; 0.3.0 is
-verified on `0.3.0-rc.3`. The engine has 34 automated tests (8 hook-runner, 22
-event-handler, 3 toolchain example, 1 client module); 0.1.1 also recorded 7
-live event paths.
+Current version: **0.4.0**. Supported DSH: `>=0.2.2-rc.5 <0.4.0`; the 0.4.0
+changes were checked against the DSH `0.3.0-rc.4` event API (`approval/request`,
+`tools/post-execute`, `subagent/start`, `session/event`), while the last full
+live pass remains 0.1.1 on `0.3.0-rc.3`. The engine has 50 automated tests (12
+hook-runner, 34 event-handler, 3 toolchain example, 1 client module); 0.1.1
+also recorded 7 live event paths.
 See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Install
 
-Package version `@will2zhaoyc/dsh-hooks@0.3.0`:
+Package version `@will2zhaoyc/dsh-hooks@0.4.0`:
 
 ```sh
-npm install @will2zhaoyc/dsh-hooks@0.3.0
+npm install @will2zhaoyc/dsh-hooks@0.4.0
 # or: npm install @will2zhaoyc/dsh-hooks@latest
 ```
 
@@ -91,21 +93,41 @@ Configure the plugin on its `dsh-hooks` line in the profile's
 ```
 
 - `hooks` values are arrays of `{ matcher, hooks }` groups, where each group's
-  `hooks` is an array of `{ type: "command", command, timeout? }`.
+  `hooks` is an array of `{ type: "command", command, timeout? }`. Optional
+  handler fields: `timeout` / `timeoutMs`, `once` (run at most once per
+  session), `async` (run in the background; cannot block), and `onFailure`
+  (`"continue"` default, or `"block"` to treat timeouts, bad exits, and
+  invalid JSON as blocking). Unsupported `type` values (for example `prompt`)
+  and malformed matcher regexes are skipped with a warning.
+- Matching hooks run in parallel, and duplicate command handlers are dropped;
+  decisions keep configuration order. For `PreToolUse`, the most restrictive
+  decision wins: `deny` > `ask` > allow. `async: true` hooks never contribute
+  to a decision and are recorded as a separate event row when they settle.
 - `matcher` is a regular expression or `*`; it matches the event's subject:
-  source for `SessionStart`, tool name for `PreToolUse`/`PostToolUse`, and `*`
-  for prompt/turn/session events.
+  source for `SessionStart`, tool name for `PreToolUse` / `PostToolUse` /
+  `PostToolUseFailure` / `PermissionRequest`, provider for `SubagentStart` /
+  `SubagentStop`, and trigger (`manual` / `auto`) for `PreCompact`. Wildcard
+  events match anything.
 - `timeout` is seconds (Claude Code style); `timeoutMs` is also accepted. The
-  default is 10 seconds.
+  default is 10 seconds (`async: true` alone defaults to the 600-second cap).
 - Commands run through the injected DSH shell service (`ctx.shell`) with the
-  session cwd, the JSON event on stdin, and `DSH_HOOKS=1`; they inherit the
-  executor's policy.
+  session cwd, the JSON event on stdin, and `DSH_HOOKS=1` plus
+  `DSH_HOOK_EVENT`, `DSH_HOOK_SESSION_ID`, and `DSH_PROJECT_DIR`; they inherit
+  the executor's policy.
 - Exit `0` allows; exit `2` blocks and uses stderr as the reason; other exits
-  are non-blocking errors. Stdout JSON may carry
-  `hookSpecificOutput.permissionDecision`,
+  are non-blocking errors unless the handler sets `onFailure: "block"`.
+  Stdout JSON may carry `hookSpecificOutput.permissionDecision`,
   `hookSpecificOutput.permissionDecisionReason`, and
-  `hookSpecificOutput.additionalContext`; the legacy
-  `decision: "block"` + `reason` form is accepted too.
+  `hookSpecificOutput.additionalContext`; the legacy `decision: "block"` +
+  `reason` form is accepted too. Plain-text stdout from `SessionStart` and
+  `UserPromptSubmit` is added to the context, matching Claude Code.
+- `PermissionRequest` reads `hookSpecificOutput.decision.behavior`
+  (`"allow"` or `"deny"` + `message`). An allow claims the DSH approval as
+  `allowed-once`; a deny returns `rejected`. With no decision, or exit `2`
+  (not a `PermissionRequest` decision, per Claude Code), the request falls
+  through to the UI answerer. `tool_input` is filled from the tool call's
+  earlier `PreToolUse` payload because DSH's `approval/request` payload itself
+  has no arguments; `updatedInput` is not supported.
 - `systemPrompt` and `env` are DSH extensions, not Claude Code fields.
   `systemPrompt` is inline text registered at `systemPromptOrder` (default
   995); `env` writes only variables the Host has not already set and restores
@@ -140,7 +162,8 @@ scoped to the open Session, so switching Sessions switches the event list.
   two or more older rows remain. Outcomes are `allowed`, `blocked`, `asked`,
   `context`, `timeout`, `error`, and `observed`. `asked` is shown as
   “Approval requested”; it is a historical record and does not track the later
-  approval result.
+  approval result. `async: true` hooks are recorded as a separate row when they
+  settle.
 - The Host keeps a bounded in-memory log per Session: 200 events and 100
   Sessions, least recently used first out. Entries contain only the event
   name, subject, outcome, durations, hook script label, a clipped reason or
@@ -162,21 +185,25 @@ scoped to the open Session, so switching Sessions switches the event list.
 
 | Claude Code hook | DSH interception point | Capability |
 |---|---|---|
-| `SessionStart` | `agent/created` | inject `additionalContext`; cannot block creation |
-| `UserPromptSubmit` | `agent/pre-step` | reject the prompt or append context |
+| `SessionStart` | `agent/created` | inject `additionalContext` or plain-text stdout; cannot block creation |
+| `UserPromptSubmit` | `agent/pre-step` | reject the prompt or append context / plain-text stdout |
 | `PreToolUse` | `tools/pre-execute` | `deny`, `ask`, or allow; **no `updatedInput` rewriting** |
-| `PermissionRequest` | `approval/request` (not wired in v1) | use `PreToolUse` `ask` for now |
-| `PostToolUse` | `tools/post-execute` | block the result or append context |
-| `PostToolUseFailure` | `tools/post-execute` with `tool_response.isError` | same as `PostToolUse` |
+| `PermissionRequest` | `approval/request` (`prepend`) | claim approval before the UI answerer: `allow` → `allowed-once`, `deny` → `rejected`; no `updatedInput` |
+| `PostToolUse` | `tools/post-execute` (success) | block the result or append context; merges with downstream `next()` |
+| `PostToolUseFailure` | `tools/post-execute` (`isError: true`) | block or append context; only runs when configured, otherwise `PostToolUse` keeps covering failures |
 | `Notification` | `agent/error` | observe only |
-| `Stop` | `agent/turn-stopping` | block the stop by steering another step |
-| `SubagentStop` | `subagent/end` | observe only; DSH event is emit-only |
+| `Stop` | `agent/turn-stopping` | block the stop by steering another step; `onFailure` has no effect |
+| `SubagentStart` | `subagent/start` | observe only; DSH event is emit-only |
+| `SubagentStop` | `subagent/end` | observe only; DSH event is emit-only; `onFailure` has no effect |
 | `PreCompact` | `session/event` `compaction/start` | observe only; no pre-compact waterfall |
 | `SessionEnd` | `session/disposed` | observe only |
 
 `PreToolUse` arguments are logged before policy, so this engine can deny or
 ask, but cannot rewrite `tool_input`. `ask` uses DSH's approval service; when
-approvals are disabled or unavailable, the call fails closed.
+approvals are disabled or unavailable, the call fails closed. When
+`PostToolUse` adds context, the engine calls the rest of DSH's
+`tools/post-execute` waterfall and merges `additionalContexts` into its
+decision instead of replacing it.
 
 ## Hook payload
 
@@ -195,7 +222,11 @@ The JSON on stdin is Claude Code-shaped plus DSH fields:
 ```
 
 `SessionStart` adds `source`; `UserPromptSubmit` adds `prompt`, `turn`, `step`;
-`Stop` adds `stop_hook_active`; observer events add their own fields.
+`PermissionRequest` adds `tool_input` (from the cached `PreToolUse` call),
+`tool_use_id`, and `reason`; `PostToolUseFailure` adds `error` and
+`is_interrupt`; `SubagentStart` adds `agent_id`, `parent_session_id`,
+`agent_type`, `run_id`, `provider`, and `local`; `Stop` adds
+`stop_hook_active`; observer events add their own fields.
 
 ## Safety and limits
 
@@ -203,10 +234,16 @@ The JSON on stdin is Claude Code-shaped plus DSH fields:
   (`ctx.shell`) and inherit the executor's policy. Treat every command in the
   plugin Config and every script it names as trusted code; hooks are not a
   sandbox.
-- A command hook is a new process per matching event; keep them fast.
+- A command hook is a new process per matching event; keep them fast. Matching
+  hooks run in parallel and duplicate handlers are deduplicated.
 - The engine is fail-open for shell errors and non-blocking hook exits, so a
   broken script does not brick the shell. A hook that intentionally exits `2`
-  still blocks.
+  still blocks. Set `onFailure: "block"` when a guard must fail closed on
+  timeouts, bad exits, or invalid JSON (`PreToolUse`, `UserPromptSubmit`,
+  `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`).
+- `async: true` runs in the background, cannot block or add context, and is
+  recorded as a separate event row when it finishes. `once: true` consumes the
+  handler on first use per Session.
 - Hook scripts are user policy, not sandboxing. They do not inspect network
   traffic or arbitrary shell syntax.
 
@@ -223,11 +260,13 @@ npm ci
 npm test
 ```
 
-34 tests: 8 hook-runner (matching, decision parsing, command hooks, timeout,
-hook labels, and injected-shell routing), 22 event-handler cases (including
-the bounded event log, its session route, and live-session outcomes), 3
-toolchain example tests, and 1 client-module test. See
-[TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
+50 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
+command hooks, timeout, `once` tracking, environment, hook labels, and
+injected-shell routing), 34 event-handler cases (including parallel execution,
+`onFailure`, `async`, plain-text context, `PostToolUseFailure`,
+`PermissionRequest`, `SubagentStart`, the bounded event log, its session route,
+and live-session outcomes), 3 toolchain example tests, and 1 client-module
+test. See [TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
 
 ## Development
 
@@ -246,6 +285,17 @@ not cover commands run directly in a terminal. See
 
 ## Versioning
 
+- `0.4.0` brings the engine closer to Claude Code on DSH-native terms:
+  parallel matching hooks with dedupe; `once`, `async`, and `onFailure`
+  handler fields; DSH hook environment variables; plain-text context from
+  `SessionStart` / `UserPromptSubmit`; `PostToolUseFailure`; `PermissionRequest`
+  wired to `approval/request` with cached `tool_input`; `SubagentStart`; and a
+  `PostToolUse` context fix that now calls and merges with the downstream
+  `tools/post-execute` decision instead of replacing it. `PostToolUse` runs on
+  success; failures use `PostToolUseFailure` when configured, otherwise fall
+  back to `PostToolUse`. `PreCompact` matcher now matches the trigger and
+  `SubagentStart` / `SubagentStop` match the provider. Tests grew from 34 to
+  50.
 - `0.3.0` adds the Session panel **Hook events** section, a bounded per-Session
   in-memory hook event log, and its authenticated
   `GET /api/dsh-hooks/session` route. Hook decisions and Config are unchanged;

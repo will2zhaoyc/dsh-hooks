@@ -8,11 +8,16 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 ## 它能做什么
 
 - **事件覆盖**：`SessionStart`、`UserPromptSubmit`、`PreToolUse`、
-  `PostToolUse`、`Stop`、`SubagentStop`、`PreCompact`、`SessionEnd`、
+  `PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`Stop`、
+  `SubagentStart`、`SubagentStop`、`PreCompact`、`SessionEnd`、
   `Notification`。
 - **配置兼容**：`hooks` 数组、`matcher` 正则、`type: "command"`、`timeout`、
-  `exit 2` + stderr、`hookSpecificOutput.permissionDecision` 等写法与
-  Claude Code 一致。
+  `once`、`async`、`onFailure`、`exit 2` + stderr、
+  `hookSpecificOutput.permissionDecision` 等写法与 Claude Code 一致。
+- **执行语义**：同一事件匹配的 hook 并行执行，重复 handler 去重；`PreToolUse`
+  按 `deny` > `ask` > allow 汇总；`async` 后台运行、不参与决策；`onFailure:
+  "block"` 可让超时/异常退出/非法 JSON 按阻断处理；`SessionStart` /
+  `UserPromptSubmit` 的纯文本 stdout 注入上下文。
 - **DSH 增强**：内联 `systemPrompt` 常驻提示词（`systemPromptOrder`，默认 995）、
   `env` 注入（如 `BASH_ENV`），以及 DSH 的 `ask` 审批决策。
 - **策略外置**：具体规则在 `~/.dsh/hooks/toolchain-guard.mjs`；改规则不需要
@@ -24,18 +29,23 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文注入。
 
 | Claude Code | DSH 映射 | 能否阻断 |
 |---|---|---|
-| `SessionStart` | `agent/created` | 不能阻止创建，只能注入上下文 |
-| `UserPromptSubmit` | `agent/pre-step` | 能拒绝提示或追加上下文 |
+| `SessionStart` | `agent/created` | 不能阻止创建，只能注入上下文（支持纯文本 stdout） |
+| `UserPromptSubmit` | `agent/pre-step` | 能拒绝提示或追加上下文（支持纯文本 stdout） |
 | `PreToolUse` | `tools/pre-execute` | 能 `deny` / `ask`；不能改写 `tool_input` |
-| `PostToolUse` | `tools/post-execute` | 能阻断结果或追加上下文 |
-| `Stop` | `agent/turn-stopping` | 能通过 steer 强制继续一轮 |
-| `SubagentStop` | `subagent/end` | 只能观察 |
+| `PermissionRequest` | `approval/request`（`prepend`） | hook `allow` → `allowed-once`，`deny` → `rejected`；无决策/exit 2 交回 UI；不能改写 `updatedInput` |
+| `PostToolUse` | `tools/post-execute`（成功） | 能阻断结果或追加上下文；调用并合并下游 `next()` 决策 |
+| `PostToolUseFailure` | `tools/post-execute`（`isError:true`） | 能阻断或追加上下文；仅配置了该事件时接管失败调用，否则回落 `PostToolUse` |
+| `Stop` | `agent/turn-stopping` | 能通过 steer 强制继续一轮；`onFailure` 无效 |
+| `SubagentStart` | `subagent/start` | 只能观察 |
+| `SubagentStop` | `subagent/end` | 只能观察；`onFailure` 无效 |
 | `PreCompact` | `compaction/start` | 只能观察 |
 | `SessionEnd` | `session/disposed` | 只能观察 |
 | `Notification` | `agent/error` | 只能观察 |
 
-`PermissionRequest` 在 v1 未单独接线；常见的权限判断请用 `PreToolUse` 的
-`ask`。
+DSH 的 `approval/request` 载荷不带工具参数，本插件在 `tools/pre-execute` 时按
+`tool_call_id` 缓存最近 200 个调用的参数，在 `PermissionRequest` 中补出
+`tool_input`。`SubagentStart` / `SubagentStop` 的 matcher 匹配 provider，
+`PreCompact` 的 matcher 匹配 `manual` / `auto`。
 
 ## 会话面板可视化
 
@@ -113,12 +123,19 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
     systemPromptOrder: 995
 ```
 
-- `matcher` 是正则或 `*`；`PreToolUse`/`PostToolUse` 匹配工具名，`SessionStart`
-  匹配来源。
-- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒。
-- 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误。
+- `matcher` 是正则或 `*`：`SessionStart` 匹配来源，工具类事件匹配工具名，
+  `SubagentStart` / `SubagentStop` 匹配 provider，`PreCompact` 匹配 `manual` / `auto`。
+- `timeout` 单位是秒；也支持 `timeoutMs`；默认 10 秒（`async: true` 未显式指定时
+  默认 600 秒上限）。
+- 退出 `0` 放行；退出 `2` 阻断并用 stderr 作为原因；其他退出码视为非阻断错误，
+  除非 handler 配置 `onFailure: "block"`（对超时、非 0/2 退出和非法 JSON 生效，
+  但 `Stop` / `SubagentStop` 与观察型事件除外）。`once: true` 每个会话只运行一次；
+  `async: true` 后台运行、不参与决策，完成后在事件日志中单独记一行。
 - 命令通过注入的 `ctx.shell` 执行，cwd 是会话目录，stdin 是 JSON 事件，并带
-  `DSH_HOOKS=1`；shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
+  `DSH_HOOKS=1`、`DSH_HOOK_EVENT`、`DSH_HOOK_SESSION_ID`、`DSH_PROJECT_DIR`；
+  shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
+- 事件上匹配的多个 hook 并行执行，重复 handler 去重；`PreToolUse` 决策优先级为
+  `deny` > `ask` > allow。非法的 `type` / matcher 会在插件激活时给出警告并跳过。
 - `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
   变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env` 和提示词。
 - 配置是插件行的 DSH Config，由 DSH 随插件加载。它不再来自单独的外部文件，也不会
@@ -131,8 +148,9 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
 
 Hook 通过注入的 `ctx.shell` 以 Host 权限运行，并继承 DSH 执行器的策略（shell 选择、
 超时、审批等）。插件 Config 中的命令和 `~/.dsh/hooks/` 下的脚本应视为可信代码。它
-不是沙箱；shell 执行失败或脚本非阻断错误会放行，只有明确 `exit 2` 或
-`permissionDecision: "deny"` 才会拦截。
+不是沙箱；shell 执行失败或脚本非阻断错误默认放行，只有明确 `exit 2`、
+`permissionDecision: "deny"`，或 `onFailure: "block"` 下的超时/异常退出/非法 JSON
+才会拦截。`async: true` 在后台运行，不会阻塞当前动作。
 
 ## 关闭
 

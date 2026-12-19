@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- `PermissionRequest` hook on DSH's `approval/request` waterfall (registered
+  with `prepend`, so a hook can claim an approval before the UI answerer).
+  `hookSpecificOutput.decision.behavior` of `allow` returns `allowed-once`;
+  `deny` returns `rejected`; anything else (including exit `2`) delegates to
+  the UI. The hook payload includes `tool_input` recovered from the cached
+  `PreToolUse` call for the same `tool_use_id`, because `approval/request`
+  itself carries no arguments. `updatedInput` is not supported.
+- `PostToolUseFailure` dispatch for `tools/post-execute` when
+  `isError: true`, with `error` and `is_interrupt` in the payload. When only
+  `PostToolUse` is configured, failed calls still fall back to it.
+- `SubagentStart` observer on `subagent/start`, including child `agent_id`,
+  `parent_session_id`, `agent_type`, `run_id`, `provider`, and `local`.
+- Handler fields: `once` (run at most once per Session), `async` (background
+  run, excluded from decisions, recorded as a separate event row when done),
+  and `onFailure: "block"` (treat timeouts, bad exits, and invalid JSON as
+  blocking on `PreToolUse`, `UserPromptSubmit`, `PostToolUse`,
+  `PostToolUseFailure`, and `PermissionRequest`).
+- Matching hooks now run in parallel and duplicate command handlers are
+  dropped; `PreToolUse` aggregates with `deny` > `ask` > allow, keeping config
+  order for the reason.
+- Hook environment now includes `DSH_HOOK_EVENT`, `DSH_HOOK_SESSION_ID`, and
+  `DSH_PROJECT_DIR` in addition to `DSH_HOOKS=1`.
+- Plain-text stdout from `SessionStart` and `UserPromptSubmit` is added to
+  context (Claude Code behaviour). `hookConfigWarnings()` reports malformed
+  hook entries at apply time.
+
+### Fixed
+
+- `PostToolUse` additional context no longer replaces the downstream
+  `tools/post-execute` decision. The engine calls `next()` and merges its
+  `additionalContexts` into the returned decision.
+- `PostToolUse` / `SessionStart` / `Notification` now treat invalid JSON
+  stdout (`{…` that fails to parse) as an error instead of silently allowing.
+- `SubagentStart` / `SubagentStop` matchers now match the subagent provider;
+  `PreCompact` matchers match the trigger (`manual` / `auto`).
+- Notice-form hook messages carry a `summary`, matching DSH's notice source
+  shape.
+
+### Changed
+
+- `PostToolUse` runs on successful calls; failed calls use `PostToolUseFailure`
+  when that event has matching hooks, otherwise `PostToolUse` remains the
+  fallback. `Stop` and `SubagentStop` ignore `onFailure`, matching Claude Code.
+- Async hooks default to the 600-second timeout cap unless `timeout` /
+  `timeoutMs` is set; interactive hooks keep the 10-second default.
+- Tests grew from 34 to 50 (12 hook-runner, 34 event-handler, 3 toolchain
+  example, 1 client module). Verified against the DSH `0.3.0-rc.4` event API;
+  no new live-session run was recorded in this release.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

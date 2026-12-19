@@ -1,6 +1,16 @@
 # Test findings and fixes
 
-Version: `0.3.0`
+Version: `0.4.0`
+
+## Fixed in 0.4.0
+
+| ID | Severity | Finding | Fix |
+|---|---|---|---|
+| BUG-6 | high | `PostToolUse` context returned `{kind:"accept", additionalContexts}` without calling `next()`, silently replacing downstream `tools/post-execute` decisions | calls `next()` and merges `additionalContexts` into the returned decision; blocks still veto |
+| BUG-7 | medium | `PostToolUseFailure` was documented but never dispatched; failed tool calls only ran `PostToolUse` | failed calls dispatch `PostToolUseFailure` when configured, with `error` / `is_interrupt`; otherwise `PostToolUse` stays the fallback |
+| BUG-8 | medium | `PermissionRequest` was not wired | registered on `approval/request` with `prepend`; hook allow/deny claims the request before the UI answerer; cached `tool_input` from `PreToolUse` fills the missing argument |
+| BUG-9 | low | Invalid JSON stdout (`{…` that fails to parse) on `PostToolUse` was treated as a plain-text allow | invalid JSON is now a non-blocking error (or blocks with `onFailure:"block"`) |
+| BUG-10 | low | Hooks ran strictly sequentially; duplicate handlers ran repeatedly; `onFailure`/`once`/`async` were unsupported | parallel execution with dedupe, `deny > ask > allow` aggregation, and the three handler fields |
 
 ## Fixed in 0.1.x (historical)
 
@@ -14,24 +24,42 @@ Version: `0.3.0`
 
 ## Test coverage added
 
-- 34 automated tests: 8 hook-runner, 22 event-handler, 3 toolchain example, and
-  1 client-module test.
-- 22 event-handler tests covering allow/deny/ask, context injection, exit codes,
-  timeouts, Stop steering and `stop_hook_active`, loop guard, observer payloads,
-  native DSH Config schema/defaults, `env`/`systemPrompt`, disposal cleanup,
-  the bounded hook event log, the session events route, SessionStart /
+- 50 automated tests: 12 hook-runner, 34 event-handler, 3 toolchain example,
+  and 1 client-module test.
+- 0.4.0 adds coverage for parallel execution and precedence, dedupe, config
+  warnings, `once`, `onFailure:"block"`, `async` background runs, DSH hook env
+  vars, plain-text context, `PostToolUseFailure` + fallback, `PostToolUse`
+  waterfall merge, `PermissionRequest` allow/deny/delegate + cached
+  `tool_input` + `prepend`, and `SubagentStart`.
+- Earlier coverage: allow/deny/ask, context injection, exit codes, timeouts,
+  Stop steering and `stop_hook_active`, loop guard, observer payloads, native
+  DSH Config schema/defaults, `env`/`systemPrompt`, disposal cleanup, the
+  bounded hook event log, the session events route, SessionStart /
   SubagentStop recording, and the client module's slot registration/locale
   dictionaries.
 - Live checks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
   `PostToolUse`, `Stop`, `SubagentStop`, and `SessionEnd` (recorded on 0.1.1).
+  0.4.0's new wiring is unit-tested and API-checked against installed DSH
+  `0.3.0-rc.4`; a live pass for `PermissionRequest`, `PostToolUseFailure`, and
+  `SubagentStart` is still pending.
 
 ## Known gaps (not bugs in the engine)
 
-- `PermissionRequest` is not wired; use `PreToolUse` `ask`.
-- `SubagentStop`, `PreCompact`, `SessionEnd`, and `Notification` are observer-only
-  because their DSH events are emit-only or lack a pre-waterfall.
-- `PreToolUse` cannot rewrite `tool_input`; DSH logs arguments before policy.
-- Command hooks only; `type: "prompt"` is ignored.
+- `PreToolUse` and `PermissionRequest` cannot rewrite tool input
+  (`updatedInput`); DSH logs arguments before policy and `approval/request`
+  returns an outcome, not modified arguments.
+- `SubagentStart`, `SubagentStop`, `PreCompact`, `SessionEnd`, and
+  `Notification` are observer-only because their DSH events are emit-only or
+  lack a pre-waterfall.
+- `stop` / `SubagentStop` ignore `onFailure`, matching Claude Code; `SessionStart`
+  cannot block creation.
+- Command hooks only; `type: "prompt"` and other types are skipped with a
+  warning.
+- `async: true` hooks cannot block or attach context; they are recorded as a
+  separate event row when they settle, and use the 600-second cap unless an
+  explicit timeout is configured.
+- `PermissionRequest` with exit `2` delegates to the UI answerer (Claude Code
+  convention); only JSON `decision` or `onFailure:"block"` can decide.
 - Hook shell support follows DSH's shell executor (`ctx.shell`); tests cover a
   POSIX shell on macOS/Ubuntu, Windows is not tested.
 - `UserPromptSubmit` blocking rejects the step; the hook's stderr is logged but
