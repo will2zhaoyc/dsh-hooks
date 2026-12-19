@@ -23,7 +23,7 @@
 
 - `node --check index.js`、`node --check client.js`、`node --check lib/audit-log.js` 通过
 - `npm test`：**78 个测试全部通过**（12 hook-runner、43 event-handler、12 audit module、8 client module、3 toolchain example）
-- `npm run check:release` 在基于最终提交的干净 worktree 上通过（见第 6 节；不要在主工作树直接跑，原因是本地未跟踪的 `AGENTS.md` 会让 dirty 检查失败）
+- `npm run check:release` 在干净 worktree 上通过（主工作树提交 `AGENTS.md` 后工作区也已干净，可直接复跑，见第 5 节）
 
 相关文件：
 
@@ -410,7 +410,7 @@ shasum -a 256 ~/.dsh/profiles/desktop/cordis.patch.yml
 - 审计功能只保存截断后的元数据（不含提示词/工具输入/stdout），但本身仍是本地敏感运维日志；默认关闭，测试完请清理临时目录并恢复配置。
 - 审计写失败只警告一次且不阻断 hooks；`prune()` 跳过当前打开文件，跨启动才清理；查询每次扫描审计文件，由 `retentionDays` / `maxTotalBytes` 限制规模。
 - `engines.dsh` 已提高到 `>=0.3.0-rc.4 <0.4.0`；0.2.x 不再声明支持（代码仍保留可选 `connection`/`connection.fetch` 降级）。
-- 主工作树里有本地未跟踪的 `AGENTS.md`，不是本次提交内容，不要删除或提交；在主工作树直接跑 `npm run check:release` 会因 dirty 失败。
+- 本地的 `AGENTS.md` 已作为仓库说明文件提交（`docs: add AGENTS.md contributor guidance`），工作区保持干净。
 
 ## 5. 测试与发布检查复跑
 
@@ -424,12 +424,12 @@ node --check lib/audit-log.js
 npm ci
 npm test        # 预期 78 tests, 78 pass
 
-# check:release 要求 git 工作区干净；不要删 AGENTS.md，改用干净 worktree：
-git worktree add /tmp/dsh-hooks-release-check HEAD
-cd /tmp/dsh-hooks-release-check
-npm run check:release   # 不依赖 node_modules，直接运行脚本
-cd -
-git worktree remove /tmp/dsh-hooks-release-check
+# check:release 要求 git 工作区干净；当前仓库已提交 AGENTS.md 且工作区干净，可直接运行：
+npm run check:release
+# 如果工作区有未提交改动，改用干净 worktree：
+# git worktree add /tmp/dsh-hooks-release-check HEAD
+# (cd /tmp/dsh-hooks-release-check && npm run check:release)
+# git worktree remove /tmp/dsh-hooks-release-check
 ```
 
 ## 6. 测试后恢复与回滚

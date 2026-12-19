@@ -19,7 +19,7 @@ historical records for those releases.
 | Syntax | `node --check index.js`, `node --check client.js`, `node --check lib/audit-log.js` pass |
 | Unit suite | `npm test`: 78 tests, 78 pass (12 hook-runner, 43 event-handler, 12 audit module, 8 client module, 3 toolchain example) |
 | DSH API check | Read from installed DSH `0.3.0-rc.4` source: `PostToolDecision` accepts `content` (cannot be combined with `value`); `approval/request` payload and `user-questions/request` waterfall shape; `agent/status` `{agent, status}`; `agent/error` payload; `plugins.row.config` key and props; `configForms` snapshot `{status, value, revision, writable}` and `mutate(ops, expectedRevision)`; `.volatile()` cosmokit refs; `connection.fetch.register` streamed response and `request.signal`; DSH `connection.fetch` `$events` whitelist is build-time fixed, so SSE uses an exact route |
-| Release preflight | `npm run check:release` passes on a clean worktree of the final commit (main worktree carries the untracked local `AGENTS.md`) |
+| Release preflight | `npm run check:release` passes on a clean worktree of the final commit; `AGENTS.md` is committed, so the main worktree is clean as well |
 | Live checks for 0.5.0 config page, validation route, output replacement, four Notification sources, SSE stream, and audit log | ⏳ pending handoff live test |
 
 ### 0.5.0 unchecked live assumptions
