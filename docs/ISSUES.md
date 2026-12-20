@@ -2,20 +2,31 @@
 
 Version: `0.5.0`
 
-## 0.5.0 待实机验证观察项
+## Fixed on 2026-12-20
 
-0.5.0 仅完成自动化测试，以下是与新功能相关的实机验证重点（不是已确认缺陷；
-完整步骤见 [HANDOFF-0.5.0.md](HANDOFF-0.5.0.md)）：
+| ID | Severity | Finding | Fix |
+|---|---|---|---|
+| BUG-13 | high | A volatile-only `enabled` change restored handlers but did not install/remove `env` and `systemPrompt` correctly from an initial disabled state | the prompt section is always registered with a volatile-aware getter; a `loader/volatile-update` listener installs/removes `env`; dispose still restores it |
+| BUG-14 | high | `dsh_profile` was read from Host `process.env`, but DSH injects it per shell execution, so real hook payloads omitted it and audit used the wrong profile | resolve `ctx.get('profileContext').name` first, keep `process.env.DSH_PROFILE` only as fallback |
+| BUG-15 | medium | audit `before` was a strict timestamp, so records sharing an `at` were skipped across pages | stable `(at, file, line)` ordering with opaque `nextCursor`; `nextBefore` aliases it and legacy numeric `before` still works |
+| BUG-16 | medium | the question observer had no `prepend`, so the earlier remote-answerer listener could bypass it | register `user-questions/request` with `{ prepend: true }` while still always calling `next()` |
+| BUG-17 | medium | an already-open SSE response kept pinging/subscribing to the old plugin instance after re-apply | plugin-scoped abort signal closes all existing streams; hook event log is disposed on teardown; the client reconnects |
+| BUG-18 | medium | a post-hook `content` replacement could hide the corrective text of a `PreToolUse` `HookDeniedError` | preserve the upstream denial text, keep the hook context, record the run as `observed` with the skip reason |
+| BUG-19 | low | an existing 0755 audit directory remained 0755 when opened for writes | best-effort `chmod 0700` on write, in addition to mkdir mode and file chmod |
+| BUG-20 | low | `npm test` failed under DSH because the shell-injected `DSH_PROFILE=desktop` changed audit expectations; a non-default `DSH_HOME` could do the same | `scripts/test.mjs` removes inherited `DSH_PROFILE` and `DSH_HOME` only for the test runner |
 
-| Area | What to confirm on a live DSH 0.3.0-rc.4 host |
-|---|---|
-| Config page | `plugins.row.config` slot appears under the `dsh-hooks` row; `configForms.get('dsh-hooks')` snapshot contains `enabled` / `hooks` / `systemPrompt`; saving updates the profile YAML and volatile fields take effect without reinstall; validation hints render and block/allow saving as intended |
-| Validation route | `POST /api/dsh-hooks/validate` is reachable through the authenticated browser route; missing `connection` leaves the form read-only/unavailable rather than crashing |
-| Output replacement | `PostToolUse` and `PostToolUseFailure` `hookSpecificOutput.content` replaces the tool result in the real DSH `tools/post-execute` pipeline; downstream decisions/contexts still merge; `value` is not required by consumers; invalid content behaves as documented |
-| Notification sources | `permission_prompt` only appears when `PermissionRequest` delegates to the UI; `question` fires for the real `user-questions/request`; `idle_prompt` fires after `agent/status` idle and cancels on activity; `error` fires on `agent/error`; matcher receives `notification_type` |
-| SSE stream | `/api/dsh-hooks/session/stream` survives the DSH HTTP bridge (no buffering/compression), sends snapshot + updates promptly, cleans up on disconnect, and the panel falls back to GET polling if streaming is unavailable |
-| Audit log | Directory/file permissions, rotation at small `maxFileBytes`, date rollover, retention/total-size prune on restart, `includeReason:false`, disabled no-directory behavior, and the `/api/dsh-hooks/audit` response |
-| Packaging | A packed/installed bundle includes `lib/audit-log.js` (`files` now includes `lib`); client declares the plugin-manager/settings injects |
+## Configuration UI removed before release
+
+The plugin-owned configuration form, its `plugins.row.config` registration, and
+the form-only `POST /api/dsh-hooks/validate` route were removed. Editing a raw
+`hooks` object in a JSON textarea duplicated the profile YAML without offering a
+structured editor, and the extra slot made users descend from the bundle into
+its component. Configuration is the DSH plugin Config in the profile's
+`cordis.patch.yml`; the hook engine, Session event panel, shared config
+diagnostics, and audit log remain. Regression tests assert that the client
+registers only the Session panel and that the validation route is absent.
+
+Live evidence is in [VERIFICATION.md](VERIFICATION.md).
 
 ## Fixed in 0.4.0
 
@@ -41,16 +52,21 @@ Version: `0.5.0`
 
 ## Test coverage added
 
-- 78 automated tests: 12 hook-runner, 43 event-handler, 12 audit module, 8
+- 83 automated tests: 12 hook-runner, 47 event-handler, 16 audit module, 5
   client module, and 3 toolchain example tests.
-- 0.5.0 adds coverage for `collectHookHints` / `validateHookConfig` and the
-  validate route, `PostToolUse` / `PostToolUseFailure` content replacement
+- The 2026-12-20 changes add volatile enabled/env/prompt transitions,
+  profileContext payload/audit coverage, stable same-timestamp audit cursor
+  pagination and route coverage, SSE teardown, denial protection, and
+  test-runner isolation.
+- 0.5.0 adds coverage for `collectHookHints` / `validateHookConfig`,
+  `PostToolUse` / `PostToolUseFailure` content replacement
   (string/blocks, precedence, `value` drop, invalid content, `onFailure`),
   four `Notification` sources with idle timer cancellation, event-log
   subscribers, the SSE stream, the audit route and audit module (rotation,
   permissions, privacy flags, query pagination, prune, write failures,
-  disposal), the client config form (validation/save states), SSE merge and
-  fallback, and the `replaced` outcome/locale/CSS.
+  disposal), SSE merge and fallback, and the `replaced` outcome/locale/CSS.
+  After the configuration UI was removed, a client regression test checks that
+  only the Session panel is registered and no form-only strings remain.
 - 0.4.0 adds coverage for parallel execution and precedence, dedupe, config
   warnings, `once`, `onFailure:"block"`, `async` background runs, DSH hook env
   vars, plain-text context, `PostToolUseFailure` + fallback, `PostToolUse`
@@ -73,9 +89,9 @@ Version: `0.5.0`
   A later pass with Computer Use also verified the rendered Session panel and
   async completion row, the `PermissionRequest` no-decision UI fallback,
   plain-text `SessionStart` / `UserPromptSubmit` context, manual `PreCompact`,
-  and `Notification` from a real `agent/error`. The 0.5.0 additions are
-  unit-tested only; their live pass is pending in
-  [HANDOFF-0.5.0.md](HANDOFF-0.5.0.md).
+  and `Notification` from a real `agent/error`. The 2026-12-20 pass also
+  live-checked a real question prompt, generic content replacement, and the
+  live SSE UI; see [VERIFICATION.md](VERIFICATION.md).
 
 ## Known gaps (not bugs in the engine)
 
@@ -94,8 +110,8 @@ Version: `0.5.0`
   replace tool output. A replacement drops the downstream `value` because DSH
   cannot carry both.
 - Validation covers the hooks object and handler fields; it does not validate
-  command scripts, `env` values, or YAML-only `idleNotification`/`audit`
-  fields (DSH schema handles field types).
+  command scripts or `env` values. DSH schema handles the types of
+  `idleNotification` and `audit`.
 - `stop` / `SubagentStop` ignore `onFailure`, matching Claude Code; `SessionStart`
   cannot block creation.
 - Command hooks only; `type: "prompt"` and other types are skipped with a
@@ -120,8 +136,8 @@ Version: `0.5.0`
 - The Session panel now uses SSE (`/api/dsh-hooks/session/stream`) with a 2 s
   GET polling fallback if the stream route is missing or not an event stream.
   A Host without the optional `connection` service has no browser route and
-  shows no section; a Host without `configForms` does not register the
-  configuration form.
+  shows no section. There is no plugin-owned configuration form or validation
+  route.
 - The audit read route scans the audit files on each request and filters by
   Session in memory; retention and total-size limits bound the file set.
   Pruning skips the currently open file, so a single active file is cleaned up

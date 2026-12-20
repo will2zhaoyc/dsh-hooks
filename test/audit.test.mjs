@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { createAuditLog, resolveAuditDirectory } from '../lib/audit-log.js'
+import { handleAuditRequest } from '../index.js'
+
+// Keep tests independent of the DSH profile/home of the invoking shell.
+delete process.env.DSH_PROFILE
+delete process.env.DSH_HOME
 
 const FIXED_NOW = () => new Date('2026-01-15T10:00:00.000Z')
 
@@ -191,7 +196,7 @@ test('rotates to part 2 when maxFileBytes is exceeded across multiple records', 
   await log.dispose()
 })
 
-test('query filters by session, paginates with before cursor, orders new-to-old, tolerates corrupt lines', async (t) => {
+test('query filters by session, paginates with cursor, orders new-to-old, tolerates corrupt lines', async (t) => {
   const dir = makeTempDir(t, 'query')
   const log = createAuditLog({ config: { enabled: true, path: dir }, now: FIXED_NOW })
 
@@ -212,18 +217,138 @@ test('query filters by session, paginates with before cursor, orders new-to-old,
   assert.equal(all.entries.length, 2)
   assert.deepEqual(all.entries.map((e) => e.at), [4000, 3000])
   assert.equal(all.hasMore, true)
-  assert.equal(all.nextBefore, 3000)
+  assert.equal(typeof all.nextCursor, 'string')
+  assert.equal(all.nextBefore, all.nextCursor)
 
-  const page2 = await log.query({ limit: 2, before: 3000 })
+  const page2 = await log.query({ limit: 2, before: all.nextBefore })
   assert.deepEqual(page2.entries.map((e) => e.at), [2000, 1000])
   assert.equal(page2.hasMore, false)
   assert.equal(page2.nextBefore, undefined)
+  assert.equal(page2.nextCursor, undefined)
+
+  const legacyPage2 = await log.query({ limit: 2, before: 3000 })
+  assert.deepEqual(legacyPage2.entries.map((e) => e.at), [2000, 1000])
+  assert.equal(legacyPage2.hasMore, false)
 
   const bySession = await log.query({ sessionId: 's2' })
   assert.deepEqual(bySession.entries.map((e) => e.at), [4000, 2000])
 
   const missing = await createAuditLog({ config: { enabled: true, path: join(dir, 'nope') } }).query()
   assert.deepEqual(missing, { entries: [], hasMore: false })
+  await log.dispose()
+})
+
+test('query paginates same-timestamp ties with an opaque cursor and skips appended same-at records', async (t) => {
+  const dir = makeTempDir(t, 'ties')
+  const log = createAuditLog({ config: { enabled: true, path: dir }, now: FIXED_NOW })
+
+  for (let i = 1; i <= 4; i++) {
+    log.record('s1', { event: 'PreToolUse', at: 5000, outcome: 'allow', durationMs: i })
+  }
+  await log.flush()
+
+  const first = await log.query({ limit: 2 })
+  assert.equal(first.entries.length, 2)
+  assert.equal(first.hasMore, true)
+  assert.equal(typeof first.nextCursor, 'string')
+  assert.equal(first.nextBefore, first.nextCursor)
+
+  for (const entry of first.entries) {
+    for (const key of ['name', 'file', 'line', 'sort', 'cursor']) {
+      assert.equal(Object.prototype.hasOwnProperty.call(entry, key), false)
+    }
+  }
+
+  // A later record with the same timestamp is appended to the same file.
+  log.record('s1', { event: 'PostToolUse', at: 5000, outcome: 'allow', durationMs: 5 })
+  await log.flush()
+
+  const second = await log.query({ limit: 2, cursor: first.nextCursor })
+  assert.equal(second.entries.length, 2)
+  assert.equal(second.hasMore, false)
+  assert.equal(second.nextCursor, undefined)
+  assert.equal(second.nextBefore, undefined)
+
+  const seen = [...first.entries, ...second.entries]
+  assert.equal(seen.length, 4)
+  assert.deepEqual(seen.map((e) => e.durationMs).sort((a, b) => a - b), [1, 2, 3, 4])
+  assert.equal(new Set(seen.map((e) => e.durationMs)).size, 4)
+  await log.dispose()
+})
+
+test('query orders cross-file same-at ties deterministically and paginates without gaps', async (t) => {
+  const dir = makeTempDir(t, 'cross-file-ties')
+  const file1 = 'audit-default-2026-01-15-1.jsonl'
+  const file2 = 'audit-default-2026-01-15-2.jsonl'
+  const line = (event) =>
+    JSON.stringify({ v: 1, at: 5000, sessionId: 's1', profile: 'default', event, outcome: 'allow', durationMs: 0, runs: [] })
+  writeFileSync(join(dir, file1), `${line('old-file-0')}\n${line('old-file-1')}\n`)
+  writeFileSync(join(dir, file2), `${line('new-file-0')}\n${line('new-file-1')}\n`)
+
+  // Filename ordering, not mtime ordering, must decide ties.
+  const newer = new Date('2026-01-15T12:00:00.000Z')
+  const older = new Date('2026-01-15T00:00:00.000Z')
+  utimesSync(join(dir, file1), newer, newer)
+  utimesSync(join(dir, file2), older, older)
+
+  const log = createAuditLog({ config: { enabled: true, path: dir }, now: FIXED_NOW })
+  const first = await log.query({ limit: 2 })
+  assert.deepEqual(first.entries.map((e) => e.event), ['new-file-1', 'new-file-0'])
+  assert.equal(first.hasMore, true)
+
+  const second = await log.query({ limit: 2, cursor: first.nextCursor })
+  assert.deepEqual(second.entries.map((e) => e.event), ['old-file-1', 'old-file-0'])
+  assert.equal(second.hasMore, false)
+
+  const repeatedA = await log.query({ limit: 4 })
+  const repeatedB = await log.query({ limit: 4 })
+  assert.deepEqual(
+    repeatedA.entries.map((e) => e.event),
+    ['new-file-1', 'new-file-0', 'old-file-1', 'old-file-0'],
+  )
+  assert.deepEqual(repeatedA.entries.map((e) => e.event), repeatedB.entries.map((e) => e.event))
+  await log.dispose()
+})
+
+test('audit route carries the opaque cursor through before and cursor parameters', async (t) => {
+  const dir = makeTempDir(t, 'route-cursor')
+  const log = createAuditLog({ config: { enabled: true, path: dir }, now: FIXED_NOW })
+  for (let i = 1; i <= 4; i++) {
+    log.record('s1', { event: 'PreToolUse', at: 6000, outcome: 'allow', durationMs: i })
+  }
+  await log.flush()
+
+  const read = async (query) => {
+    const response = await handleAuditRequest(
+      new Request(`http://dsh.test/api/dsh-hooks/audit?sessionId=s1&${query}`),
+      log,
+    )
+    return { status: response.status, body: await response.json() }
+  }
+  const first = await read('limit=2')
+  assert.equal(first.status, 200)
+  assert.equal(first.body.nextBefore, first.body.nextCursor)
+  const beforePage = await read(`limit=2&before=${encodeURIComponent(first.body.nextBefore)}`)
+  assert.equal(beforePage.body.entries.length, 2)
+  assert.equal(beforePage.body.hasMore, false)
+  const cursorPage = await read(`limit=2&cursor=${encodeURIComponent(first.body.nextCursor)}`)
+  assert.equal(cursorPage.body.entries.length, 2)
+  assert.equal(cursorPage.body.hasMore, false)
+  assert.equal((await read('cursor=not-a-cursor')).status, 400)
+  assert.equal((await read('before=not-a-timestamp')).status, 400)
+  await log.dispose()
+})
+
+test('writing tightens an existing 0755 audit directory to 0700', async (t) => {
+  const dir = makeTempDir(t, 'chmod-existing')
+  chmodSync(dir, 0o755)
+  assert.equal(statSync(dir).mode & 0o777, 0o755)
+
+  const log = createAuditLog({ config: { enabled: true, path: dir }, now: FIXED_NOW })
+  log.record('s1', { event: 'PreToolUse', outcome: 'allow' })
+  await log.flush()
+
+  assert.equal(statSync(dir).mode & 0o777, 0o700)
   await log.dispose()
 })
 

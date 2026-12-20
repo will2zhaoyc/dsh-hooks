@@ -1,48 +1,43 @@
 # Verification
 
-Date: 2026-12-19 (Asia/Shanghai)
+Date: 2026-12-20 (Asia/Shanghai)
 Version: `0.5.0`
-Profile: `desktop` (historical live passes below; 0.5.0 live pass pending)
+Profile: `desktop`
 Bundle: `@will2zhaoyc/dsh-hooks`
 Install: local bundle link
 
-## 0.5.0 待真机实测（本轮未做实机验证）
+## 0.5.0 复核（2026-12-20）
 
-This round implemented the 0.5.0 changes and ran only static and automated
-checks. No DSH Desktop live pass has been run for 0.5.0 yet; the handoff
-checklist for the live tester is in
-[HANDOFF-0.5.0.md](HANDOFF-0.5.0.md). The 0.4.0 and earlier sections below are
-historical records for those releases.
+Running DSH: `0.3.0-rc.4`, profile `desktop`, linked checkout
+`/Users/leo/Documents/deepseek-harness/plugins/dsh-hooks`. The plugin was
+reloaded in the running Host. A temporary probe hook and audit config were
+written only into the profile while testing; the original profile was restored
+byte-for-byte (sha256 `4c352b41c33af9e90d5ad84e0747f37db5748594786e7dc0a160c36f74632dd9`)
+and the guard denied the forbidden `brew install --dry-run node` after restore.
+The same hash held after the final configuration-UI removal check. Temporary
+probe files are outside the repo and were not part of the deliverable.
 
 | Check | Result |
 |---|---|
-| Syntax | `node --check index.js`, `node --check client.js`, `node --check lib/audit-log.js` pass |
-| Unit suite | `npm test`: 78 tests, 78 pass (12 hook-runner, 43 event-handler, 12 audit module, 8 client module, 3 toolchain example) |
-| DSH API check | Read from installed DSH `0.3.0-rc.4` source: `PostToolDecision` accepts `content` (cannot be combined with `value`); `approval/request` payload and `user-questions/request` waterfall shape; `agent/status` `{agent, status}`; `agent/error` payload; `plugins.row.config` key and props; `configForms` snapshot `{status, value, revision, writable}` and `mutate(ops, expectedRevision)`; `.volatile()` cosmokit refs; `connection.fetch.register` streamed response and `request.signal`; DSH `connection.fetch` `$events` whitelist is build-time fixed, so SSE uses an exact route |
-| Release preflight | `npm run check:release` passes on a clean worktree of the final commit; `AGENTS.md` is committed, so the main worktree is clean as well |
-| Live checks for 0.5.0 config page, validation route, output replacement, four Notification sources, SSE stream, and audit log | ⏳ pending handoff live test |
+| Syntax | `node --check index.js`, `client.js`, `lib/audit-log.js`, `scripts/test.mjs` pass |
+| Unit suite | `DSH_PROFILE=desktop DSH_HOME=/tmp/dsh-home-not-default npm test`: **83 tests, 83 pass, 0 fail** (12 hook-runner, 47 event-handler, 16 audit module, 5 client module, 3 toolchain example). `scripts/test.mjs` removes the inherited `DSH_PROFILE` and `DSH_HOME`, making this the same result outside DSH |
+| Release preflight | `node scripts/check-release.mjs` passes on a temporary clean snapshot of the final working tree; the real checkout remains intentionally uncommitted |
+| Package contents | `npm pack --dry-run --json` lists 22 files. The only packaged files under `docs/` are `docs/DETAIL.md` and `docs/zh.md`; `ISSUES`, `TEST-MATRIX`, `VERIFICATION`, `RELEASE`, `MARKETPLACE`, and `ASSETS` stay repository-only. All relative links in the six packaged Markdown files resolve to packaged files. |
+| Configuration UI removed (CUA) | After reloading the linked plugin, opened **插件** → **查看 DSH 钩子** in the real Desktop window. The bundle description now says configuration is in its DSH Config and no longer advertises a form. **包含的组件** shows `共 1 个 · 1 运行中`; the component card has only the enable switch, with no Configure/configuration button, hook editor, format, save, or validation controls. The accessibility tree contains neither `钩子设置` nor a configuration-slot control. |
+| Live hooks and SSE after removal | While the Session panel was open on this Session, the panel reported `2 次事件 · 1 次拦截`. A real Bash call (`printf 'config-ui-removed-live-check\n'`) succeeded and the panel changed to `3 次事件 · 1 次拦截` with a new `PreToolUse · bash 已放行 · 3 个钩子` row without navigation. The next shell had `BASH_ENV=/Users/leo/.dsh/hooks/mise-bash-env.sh`, and `brew install --dry-run node` was still denied by `toolchain-guard`. |
+| Real PreToolUse payload | Temporary hook logged real stdin: `{"hook_event_name":"PreToolUse","session_id":"session-11c97…","cwd":"/Users/leo/Documents/deepseek-harness/plugins","tool_name":"bash","dsh_profile":"desktop",...}`. `profileContext.name` works even when the Host process has no shell-injected `DSH_PROFILE` |
+| Live enabled toggle | A volatile-only profile edit made the probe stop receiving Bash events, removed `HOOKS_LIVE_ENV` / `BASH_ENV` from the next shell, and removed the DSH system prompt section; restoring `enabled: true` restored env, prompt, and hooks. |
+| Audit hardening | Existing directory started `0755`; after a live write it was `0700`, file was `0600`, filename `audit-desktop-2026-12-20-1.jsonl`, and the sampled entry had `"profile":"desktop"`. Audit writes came from the real running hooks. Same-timestamp pagination is unit-tested (`nextCursor`/`nextBefore` two-page result 4/4, no duplicates) |
+| Denial protection | A real `PreToolUse` hook denied with `LIVE_PRE_HOOK_DENIAL_20261220`. The bash tool returned `Error: LIVE_PRE_HOOK_DENIAL_20261220`, the marker file was not created, the probe confirmed `PostToolUse` ran with `tool_response.isError: true`, and the audit row was `outcome:"observed"` with `reason:"replacement skipped for upstream HookDeniedError"`. The replacement text `LIVE_POST_HOOK_OVERRIDE` did not appear |
+| Live question Notification | The real `ask_user_question` card appeared for `DSH hooks live test` and returned `answers:[{id:"live-question-probe",selected:["已收到"]}]`. The temporary Notification probe received one payload with `hook_event_name:"Notification"`, `notification_type:"question"`, `dsh_profile:"desktop"`, `title:"DSH hooks live test"`, `message` and `question_count:1`. |
+| Generic output replacement | A real Bash call returned `REPLACED_LIVE_TEXT_20261220` instead of its original stdout, followed by the separate injected `REPLACED_LIVE_CONTEXT_20261220`. The Session panel showed `PostToolUse · bash 已替换输出 · replace-success.mjs`. A real failing `read` returned `REPLACED_FAILURE_TEXT_20261220`; the probe payload had `isError:true` / `FsError`, and the panel showed `PostToolUseFailure · read 已替换输出 · replace-failure.mjs`. Audit had `outcome:"replaced"`. |
+| Live SSE / re-apply | With the Session panel open, a new Bash call increased `39 次事件` to `41 次事件` and inserted fresh `PostToolUse`/`PreToolUse` rows without switching sessions. Adding `audit` (a non-volatile field) caused a real re-apply: the old `41 次事件` list disappeared instead of staying stale, and a following Bash call produced a reconnected `2 次事件` list plus live rows. This confirms plugin-owned stream teardown and client reconnect on the actual Web UI. |
+| Restore | `shasum -a 256` equals the backup after both probe batches; environment probe keys are gone; toolchain guard still denies |
 
-### 0.5.0 unchecked live assumptions
-
-These were verified against the DSH `0.3.0-rc.4` source or unit tests, not a
-running Desktop app:
-
-- The `plugins.row.config` slot receives `{ settings, view, t }` through
-  `inject: () => ({ settings: scope.configForms.get('dsh-hooks') })` and the
-  `dsh.client.inject` package list loads plugin-manager/settings first.
-- Saving via `settings.mutate` writes the profile YAML and live `.volatile()`
-  fields update the running plugin handlers without a reload/reinstall.
-- DSH's HTTP bridge streams `text/event-stream` from an exact route without
-  buffering/compression, delivers client aborts to `request.signal`, and the
-  browser fetch stream stays alive across the bridge.
-- Real `tools/post-execute` consumers accept the returned `content` blocks and
-  behave correctly when `value` is dropped on replacement.
-- `user-questions/request` listeners at the plugin root receive requests for
-  all sessions, and `agent/status` idle/running transitions cancel timers as
-  expected.
-- Runtime audit writes land in `~/.dsh/state/dsh-hooks/audit` (or configured
-  path) with `0700`/`0600` permissions and the authenticated audit route reads
-  them back.
+The checks of question Notification, generic output replacement, and SSE
+re-apply/reconnect were run earlier in the same 0.5.0 cycle. The final removal
+check reloaded the plugin and re-exercised the bundle/component UI, the Session
+panel update path, env injection, and the guard.
 
 ## 0.4.0 引擎升级（实机验证）
 
@@ -157,13 +152,13 @@ applied`, `enabled: true`, and no warnings. A later `set_plugin` on
 
 - Computer Use reported `screenRecording: false` and `accessibility: false`,
   and the Web endpoint returns 401 without the authenticated browser session,
-  so the agent could not capture or interact with the page itself. The live
-  slot occupant is verified; the agent did not exercise the rendered panel or
-  the authenticated GET end to end.
+  so the page could not be captured or interacted with. Only the live slot
+  occupant was verified; the rendered panel and authenticated GET were not
+  exercised end to end at that point.
 - The session events route and the hook event log are covered by unit tests in
   `test/events.test.mjs`; the UI polls `GET /api/dsh-hooks/session` from the
   registered Session panel section when a browser page is connected.
-- A read-only UI/UX review subagent checked the source and the host Session
+- A read-only UI/UX source review checked the client and the host Session
   panel CSS. Fixes applied after that review: summary counts now cover the
   loaded retained window (with a `Latest N of M events` label after eviction);
   readable labels use host label colours instead of low-contrast state

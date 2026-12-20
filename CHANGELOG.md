@@ -1,22 +1,16 @@
 # Changelog
 
-## [0.5.0] - 2026-12-19
+## [0.5.0] - 2026-12-20
 
 ### Added
 
-- **Plugins-page configuration form** at `plugins.row.config` (key
-  `@will2zhaoyc/dsh-hooks#dsh-hooks`): edits `enabled`, `hooks` (JSON), and
-  `systemPrompt` through the optional `configForms` service. `enabled`,
-  `hooks`, and `systemPrompt` are now `.volatile()` Config fields so saved
-  edits apply live. `package.json` declares the plugin-manager and settings
-  client injects, and `files` now includes `lib/`.
-- **Inline configuration validation**: `collectHookHints()` and
+- **Structured hook-config diagnostics**: `collectHookHints()` and
   `validateHookConfig()` report path-addressed errors/warnings (unknown event,
   invalid matcher regex, unsupported type, empty command, bad/oversized
   timeout, invalid `onFailure` / `async` / `once`, duplicate handlers).
-  `POST /api/dsh-hooks/validate` serves the same result to the form, which
-  debounces requests for 250 ms and blocks saving on error hints, local JSON
-  errors, read-only state, or unavailable validation.
+  `hookConfigWarnings()` uses the same rules for apply-time warnings. The
+  plugin ships no configuration page or validation route; edit the DSH plugin
+  Config in the profile's `cordis.patch.yml`.
 - **`PostToolUse` / `PostToolUseFailure` output replacement** via the DSH
   extension `hookSpecificOutput.content` (non-empty string or 1–64 content
   blocks). The first valid replacement in config order wins, `block` still
@@ -47,24 +41,54 @@
   authenticated `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` route
   returns newest-first entries with pagination.
 - `idleNotification` and `audit` Config schema sections with descriptions;
-  `collectHookHints`, `validateHookConfig`, `handleValidateRequest`,
+  `collectHookHints`, `validateHookConfig`,
   `handleSessionEventsStreamRequest`, and `handleAuditRequest` exports.
 
 ### Changed
 
-- `engines.dsh` is now `>=0.3.0-rc.4 <0.4.0` (volatile config fields and
-  `configForms` are DSH 0.3.0-rc.4 APIs).
+- Removed the plugin-owned Plugins-page configuration form, its
+  `plugins.row.config` registration, its client-side editor state and styles,
+  and the form-only `POST /api/dsh-hooks/validate` route. Configure `dsh-hooks`
+  in the `config` field of its entry in the profile's `cordis.patch.yml`; the
+  plugin no longer registers a configuration slot or needs the plugin-manager
+  or settings UI modules. The hook engine, Session event panel, structured
+  config diagnostics, and audit log remain.
+- The npm package now ships only user-facing documentation:
+  `docs/DETAIL.md`, `docs/zh.md`, the root README/CHANGELOG, and the example
+  guide. Internal release, verification, test-matrix, issue, marketplace, and
+  asset notes remain in the repository and are excluded via the `files`
+  whitelist; links from shipped docs point to GitHub.
+- `enabled`, `hooks`, and `systemPrompt` are volatile Config fields (a DSH
+  `0.3.0-rc.4` API); `engines.dsh` is now `>=0.3.0-rc.4 <0.4.0`.
 - Hook config warnings reported at apply time now include unknown events,
   invalid matchers, duplicate handlers, and invalid/oversized timeouts via the
   shared hint rules.
 - The Session panel hook event stream keeps the last loaded list on failure
   and shows a retry line; the client no longer polls while the SSE stream is
   healthy.
-- Tests grew from 51 to 78 (12 hook-runner, 43 event-handler, 12 audit module,
-  8 client module, 3 toolchain example). The 0.5.0 changes were checked with
-  `node --check`, `npm test`, and `npm run check:release` on a clean copy;
-  their live DSH pass is pending and documented in
-  [docs/HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md).
+
+### Fixed
+
+- Volatile `enabled` updates now remove and restore `env` as well as the
+  system prompt getter. `systemPrompt` is registered once with a dynamic text
+  getter, and `loader/volatile-update` synchronizes the env lifecycle.
+- Hook payloads and the audit profile use DSH's `profileContext.name` before
+  falling back to `process.env.DSH_PROFILE`; real PreToolUse payloads now carry
+  `dsh_profile: "desktop"` and audit files use `audit-desktop-…`.
+- Audit pagination uses a stable `(at, file, line)` ordering and an opaque
+  `nextCursor`/`nextBefore`; legacy numeric `before` remains supported.
+  Existing audit directories are tightened to `0700` on write.
+- The question observer is registered with `prepend` so DSH's remote answerer
+  cannot shadow it. An already-open SSE response is closed on plugin disposal.
+- A `PostToolUse` content replacement no longer hides a `PreToolUse`
+  `HookDeniedError` corrective message.
+- `npm test` now removes inherited `DSH_PROFILE` and `DSH_HOME` via
+  `scripts/test.mjs`, so the suite passes identically inside a DSH shell.
+
+The automated suite has **83** tests (12 hook-runner, 47 event-handler,
+16 audit module, 5 client module, 3 toolchain example), up from 51 in 0.4.0.
+The 0.5.0 changes also pass `node --check`; live checks are recorded in
+[docs/VERIFICATION.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/VERIFICATION.md).
 
 ## [0.4.0] - 2026-12-19
 
@@ -237,8 +261,8 @@ First non-beta release.
 - 29 automated tests: 6 hook-runner, 20 event-handler, 3 toolchain-example.
 - Live checks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
   `PostToolUse`, `Stop`, `SubagentStop`, and `SessionEnd`.
-- Added [docs/TEST-MATRIX.md](docs/TEST-MATRIX.md) and
-  [docs/ISSUES.md](docs/ISSUES.md).
+- Added [docs/TEST-MATRIX.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/TEST-MATRIX.md) and
+  [docs/ISSUES.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/ISSUES.md).
 
 ## [0.1.0-alpha.3] - 2026-12-07
 

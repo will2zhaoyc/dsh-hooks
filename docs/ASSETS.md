@@ -1,4 +1,4 @@
-# Assets
+# Asset notes
 
 - `icon-1024.png`, `icon-512.png`, `icon-180.png` — marketplace tile, cleaned
   from a Gemini-generated fishhook JPEG. The checkerboard transparency preview

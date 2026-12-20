@@ -14,7 +14,7 @@ DSH、Claude Code hooks 和本仓库都在演进。**禁止**凭记忆、旧文�
 
 1. **DSH（以上游当前源码/目标版本为准）**
    - 源码与文档：`github.com/deepseek-ai/deepseek-harness` 的 `docs/`、`packages/`（各包 `src/*.ts`、`README.md`、API catalog 等）；npm 上的 `@deepseek-ai/dsh*` 包。
-   - 重点核对：事件签名与 `@mode`（emit / serial / waterfall）、`PreToolDecision` / `PostToolDecision` / `ApprovalOutcome` 等类型、Config schema（字段是否 `.volatile()`）、可选服务（`connection`、`configForms`、`settings`）的可用性与降级行为。
+   - 重点核对：事件签名与 `@mode`（emit / serial / waterfall）、`PreToolDecision` / `PostToolDecision` / `ApprovalOutcome` 等类型、Config schema（字段是否 `.volatile()`）、可选服务 `connection` 的可用性与降级行为。
    - 本机安装目录（macOS 应用内的 `app.asar`、`dsh` CLI、`~/.dsh`）只是**当时的版本快照**，只能证明“本机实测版本”，不能当上游 API 的权威来源。把实际验证的 DSH 版本和日期写进 `docs/VERIFICATION.md`。
 2. **Hooks 契约（Claude Code）**
    - 查最新的官方 hooks 文档与参考实现，不要假定事件支持、输出字段或退出码语义不变。
@@ -26,7 +26,7 @@ DSH、Claude Code hooks 和本仓库都在演进。**禁止**凭记忆、旧文�
 ## 开发约束
 
 - 所有 hook 决策必须有失败策略：默认 fail-open；只有显式 `exit 2` / `deny` / `onFailure: "block"` 才 fail-closed。DSH 不具备的能力（如 `PreToolUse` / `PermissionRequest` 的 `updatedInput` 改写）不要伪装成支持。
-- 可选服务一律做可选注入与降级：没有 `connection`、`configForms` 或浏览器界面的 CLI profile 仍必须能加载插件。
+- 可选服务一律做可选注入与降级：没有 `connection` 或浏览器界面的 CLI profile 仍必须能加载插件。
 - DSH 扩展字段（`systemPrompt`、`env`、DSH 专用输出字段等）在文档里明确标为 DSH 扩展；Claude Code 兼容形状尽量保持。
 - 配置从 0.2.0 起只来自插件 Config，不要再引入外部 `~/.dsh/hooks.json` 或 `DSH_HOOKS_CONFIG`。
 - 具体规则保持外置（用户自己的 hook 脚本），插件只做通用引擎；不要为某个用户策略改包名或重装流程。
@@ -38,4 +38,5 @@ DSH、Claude Code hooks 和本仓库都在演进。**禁止**凭记忆、旧文�
 - 基本检查：`npm ci && npm test`，以及 `node --check index.js && node --check client.js`。
 - 新增或改动的事件/服务集成必须在真实安装的 DSH 上做实机验证：备份并恢复 profile 配置，记录探针证据，把 DSH 版本、日期、通过项和剩余限制写进 `docs/VERIFICATION.md`。
 - 同步更新相关文档：`CHANGELOG.md`、`README.md`、`docs/zh.md`、`docs/DETAIL.md`、`docs/TEST-MATRIX.md`、`docs/ISSUES.md`。
+- 文档和注释只保留可验证的行为、兼容性、设计与测试证据；不要提交会话过程、个人交接草稿、未验证的推测或临时探针。
 - 发布前运行 `npm run check:release`；`npm publish` 会由 `prepublishOnly` 再跑检查与测试，不要用 `--ignore-scripts` 绕过。

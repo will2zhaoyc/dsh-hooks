@@ -8,6 +8,7 @@ import { apply, Config, createHookEventLog } from '../index.js'
 import { createTestShell } from './shell.mjs'
 
 const DENY = 'process.stderr.write("DENY_REASON\\n"); process.exit(2)'
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write')
 
 function writeScript(dir, name, body) {
   const file = join(dir, name)
@@ -120,14 +121,18 @@ function createHarness(configOrFactory, options = {}) {
       },
     },
     get(name) {
-      return name === 'agents' ? options.agents : undefined
+      if (name === 'agents') return options.agents
+      if (name === 'profileContext') return options.profileContext
+      return undefined
     },
   }
 
   apply(ctx, validatedConfig)
+  let disposed = false
 
   return {
     dir,
+    config: validatedConfig,
     handlers,
     handlerOptions,
     shell,
@@ -139,6 +144,8 @@ function createHarness(configOrFactory, options = {}) {
       return handler(...args)
     },
     dispose() {
+      if (disposed) return
+      disposed = true
       for (const cleanup of effects.reverse()) {
         if (typeof cleanup === 'function') cleanup()
       }
@@ -802,7 +809,7 @@ test('env is installed and restored, and enabled:false disables extensions', asy
   })
   t.after(() => disabled.dispose())
   assert.equal(process.env.DSH_HOOKS_TEST_ENV, undefined)
-  assert.equal(disabled.promptSection(), undefined)
+  assert.equal(disabled.promptSection().text(), '')
 })
 
 test('systemPrompt from Config is exposed with the configured order', async (t) => {
@@ -811,6 +818,85 @@ test('systemPrompt from Config is exposed with the configured order', async (t) 
 
   assert.equal(h.promptSection().order, 1000)
   assert.equal(h.promptSection().text(), 'POLICY_V1')
+})
+
+test('volatile enabled updates env and systemPrompt without reapplying', async (t) => {
+  const previous = process.env.DSH_HOOKS_TEST_ENV
+  delete process.env.DSH_HOOKS_TEST_ENV
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_HOOKS_TEST_ENV
+    else process.env.DSH_HOOKS_TEST_ENV = previous
+  })
+
+  const h = createHarness({
+    enabled: false,
+    env: { DSH_HOOKS_TEST_ENV: 'v3' },
+    systemPrompt: 'POLICY_LIVE',
+  })
+  t.after(() => h.dispose())
+  assert.equal(process.env.DSH_HOOKS_TEST_ENV, undefined)
+  assert.equal(h.promptSection().text(), '')
+
+  h.config.enabled[VOLATILE_WRITE](true)
+  await h.invoke('loader/volatile-update', [['enabled']])
+  assert.equal(process.env.DSH_HOOKS_TEST_ENV, 'v3')
+  assert.equal(h.promptSection().text(), 'POLICY_LIVE')
+
+  h.config.enabled[VOLATILE_WRITE](false)
+  await h.invoke('loader/volatile-update', [['enabled']])
+  assert.equal(process.env.DSH_HOOKS_TEST_ENV, undefined)
+  assert.equal(h.promptSection().text(), '')
+
+  h.config.enabled[VOLATILE_WRITE](true)
+  await h.invoke('loader/volatile-update', [['enabled']])
+  assert.equal(process.env.DSH_HOOKS_TEST_ENV, 'v3')
+  assert.equal(h.promptSection().text(), 'POLICY_LIVE')
+})
+
+test('payloads and audit use profileContext rather than shell-only env', async (t) => {
+  const previous = process.env.DSH_PROFILE
+  process.env.DSH_PROFILE = 'wrong-host-env'
+  const log = join(tmpdir(), `dsh-hooks-profile-${process.pid}-${Date.now()}.log`)
+  process.env.DSH_HOOKS_TEST_LOG = log
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_PROFILE
+    else process.env.DSH_PROFILE = previous
+    delete process.env.DSH_HOOKS_TEST_LOG
+    rmSync(log, { force: true })
+  })
+
+  const h = createHarness((dir) => ({
+    hooks: {
+      PreToolUse: [{
+        matcher: 'bash',
+        hooks: [{ type: 'command', command: writeScript(dir, 'profile.mjs', logScript()) }],
+      }],
+    },
+    audit: { enabled: true, path: join(dir, 'audit') },
+  }), { profileContext: { name: 'desktop' } })
+  t.after(() => h.dispose())
+
+  await h.invoke(
+    'tools/pre-execute',
+    makeExec('bash', { command: 'printf x' }, makeAgent(h.dir).agent),
+    async () => ({ kind: 'allow' }),
+  )
+  await waitFor(() => readLog(log).length >= 1)
+  assert.equal(readLog(log)[0].dsh_profile, 'desktop')
+
+  const route = h.route('/api/dsh-hooks/audit')
+  const url = new URL('http://dsh.test/api/dsh-hooks/audit')
+  url.searchParams.set('sessionId', 'session-1')
+  const deadline = Date.now() + 2000
+  let body
+  while (Date.now() < deadline) {
+    const response = await route.fetch(new Request(url))
+    body = await response.json()
+    if (body.entries.length > 0) break
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.equal(body.entries.length, 1)
+  assert.equal(body.entries[0].profile, 'desktop')
 })
 
 test('hook event log keeps bounded newest-first snapshots', () => {
@@ -1438,74 +1524,14 @@ process.stdout.write(JSON.stringify({
 }))`
 }
 
-test('validate route returns structured hints for draft hooks', async (t) => {
+test('form-only validate route is not registered', async (t) => {
   const h = createHarness({})
   t.after(() => h.dispose())
 
-  const route = h.route('/api/dsh-hooks/validate')
-  assert.ok(route, 'validate route is registered')
-  assert.deepEqual(route.methods, ['POST'])
-  const post = (body) => new Request('http://dsh.test/api/dsh-hooks/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  })
-
-  const bad = await route.fetch(post({
-    hooks: {
-      PreToolUse: [{
-        matcher: '(',
-        hooks: [
-          { type: 'prompt', command: 'x' },
-          { type: 'command', command: '  ', timeout: -1, onFailure: 'stop' },
-          { type: 'command', command: 'node a.mjs', timeout: 900, once: 'yes' },
-        ],
-      }],
-      Bogus: [],
-    },
-  }))
-  assert.equal(bad.status, 200)
-  const body = await bad.json()
-  assert.equal(body.ok, true)
-  assert.equal(body.valid, false)
-  const byPath = new Map(body.hints.map((hint) => [hint.path, hint]))
-  assert.equal(byPath.get('hooks.PreToolUse[0].matcher').severity, 'error')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[0].type').severity, 'error')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[1].command').severity, 'error')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[1].timeout').severity, 'error')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[1].onFailure').severity, 'error')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[2].timeout').severity, 'warning')
-  assert.equal(byPath.get('hooks.PreToolUse[0].hooks[2].once').severity, 'error')
-  assert.equal(byPath.get('hooks.Bogus').severity, 'warning')
-
-  const duplicate = await route.fetch(post({
-    hooks: {
-      PreToolUse: [{
-        matcher: '*',
-        hooks: [
-          { type: 'command', command: 'node a.mjs' },
-          { type: 'command', command: 'node a.mjs' },
-        ],
-      }],
-    },
-  }))
-  const duplicateBody = await duplicate.json()
-  assert.equal(duplicateBody.valid, true)
-  assert.ok(duplicateBody.hints.some((hint) => hint.severity === 'warning' && /duplicates/.test(hint.message)))
-
-  const good = await route.fetch(post({
-    hooks: { PreToolUse: [{ matcher: 'bash', hooks: [{ type: 'command', command: 'node a.mjs' }] }] },
-  }))
-  const goodBody = await good.json()
-  assert.equal(goodBody.valid, true)
-  assert.deepEqual(goodBody.hints, [])
-
-  const nonObject = await route.fetch(post({ hooks: [] }))
-  const nonObjectBody = await nonObject.json()
-  assert.equal(nonObjectBody.valid, false)
-
-  const badJson = await route.fetch(post('{'))
-  assert.equal(badJson.status, 400)
+  assert.equal(h.route('/api/dsh-hooks/validate'), undefined)
+  assert.ok(h.route('/api/dsh-hooks/session'))
+  assert.ok(h.route('/api/dsh-hooks/session/stream'))
+  assert.ok(h.route('/api/dsh-hooks/audit'))
 })
 
 test('PostToolUse replaces output content and keeps context precedence', async (t) => {
@@ -1621,6 +1647,37 @@ test('PostToolUse accepts block arrays, rejects invalid content, and covers fail
   assert.match(blocked.feedback[0].text, /content/)
 })
 
+test('PostToolUse cannot replace PreToolUse HookDeniedError corrective text', async (t) => {
+  const h = createHarness((dir) => ({
+    hooks: {
+      PostToolUse: [{
+        matcher: 'bash',
+        hooks: [{ type: 'command', command: writeScript(dir, 'override.mjs', contentScript('OVERRIDDEN_DENIAL')) }],
+      }],
+    },
+  }))
+  t.after(() => h.dispose())
+
+  const original = [{ type: 'text', text: 'Error: DENIED_BY_PRE_HOOK' }]
+  const decision = await h.invoke(
+    'tools/post-execute',
+    makeExec('bash', { command: 'x' }, makeAgent(h.dir).agent),
+    {
+      isError: true,
+      content: original,
+      error: { message: 'DENIED_BY_PRE_HOOK', info: { name: 'HookDeniedError', code: 'HOOK_DENIED' } },
+    },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(decision.kind, 'accept')
+  assert.equal(Object.prototype.hasOwnProperty.call(decision, 'content'), false)
+  assert.deepEqual(original, [{ type: 'text', text: 'Error: DENIED_BY_PRE_HOOK' }])
+
+  const events = await readSessionEvents(h, 'session-1')
+  assert.equal(events.body.events[0].outcome, 'observed')
+  assert.match(events.body.events[0].runs[0].reason, /upstream HookDeniedError/)
+})
+
 test('Notification fires for approval, question, and idle sources', async (t) => {
   const log = join(tmpdir(), `dsh-hooks-notify-${process.pid}-${Date.now()}.log`)
   process.env.DSH_HOOKS_TEST_LOG = log
@@ -1637,6 +1694,7 @@ test('Notification fires for approval, question, and idle sources', async (t) =>
     }
   })
   t.after(() => h.dispose())
+  assert.deepEqual(h.handlerOptions.get('user-questions/request'), { prepend: true })
 
   const { agent } = makeAgent(h.dir)
   // Approval falls through to the UI -> permission_prompt notification.
@@ -1821,6 +1879,38 @@ test('session events stream pushes a snapshot then incremental updates', async (
 
   controller.abort()
   await reader.cancel().catch(() => {})
+})
+
+test('disposing the plugin closes an already-open SSE stream', async (t) => {
+  const h = createHarness({})
+  t.after(() => h.dispose())
+
+  const route = h.route('/api/dsh-hooks/session/stream')
+  const response = await route.fetch(new Request(
+    'http://dsh.test/api/dsh-hooks/session/stream?sessionId=session-dispose&limit=10',
+  ))
+  assert.equal(response.status, 200)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  while (!text.includes('\n\n')) {
+    const chunk = await reader.read()
+    assert.equal(chunk.done, false)
+    text += decoder.decode(chunk.value, { stream: true })
+  }
+  assert.match(text, /event: snapshot/)
+
+  h.dispose()
+  let timer
+  const ended = await Promise.race([
+    reader.read(),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('SSE stream stayed open after plugin dispose')), 2000)
+      timer.unref?.()
+    }),
+  ])
+  clearTimeout(timer)
+  assert.equal(ended.done, true)
 })
 
 test('audit route reads persisted hook events when enabled', async (t) => {

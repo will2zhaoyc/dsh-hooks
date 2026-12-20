@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createOnceTracker, hookCommandsFor, hookConfigWarnings, hookLabel, matchMatcher, parseHookOutput, permissionDecision, runHook } from '../index.js'
+import { createOnceTracker, hookCommandsFor, hookConfigWarnings, hookLabel, matchMatcher, parseHookOutput, permissionDecision, runHook, validateHookConfig } from '../index.js'
 import { createTestShell } from './shell.mjs'
 
 test('matches Claude-Code-style matchers', () => {
@@ -47,21 +47,24 @@ test('drops duplicate command handlers while keeping first-seen order', () => {
 })
 
 test('reports configuration warnings for malformed hook entries', () => {
-  const warnings = hookConfigWarnings({
-    hooks: {
-      PreToolUse: [
-        { matcher: '(', hooks: [] },
-        { matcher: '*', hooks: [{ type: 'prompt', command: 'ignored' }, { type: 'command', command: '  ' }] },
-      ],
-      Stop: 'not-an-array',
-    },
-  })
+  const hooks = {
+    PreToolUse: [
+      { matcher: '(', hooks: [] },
+      { matcher: '*', hooks: [{ type: 'prompt', command: 'ignored' }, { type: 'command', command: '  ' }] },
+    ],
+    Stop: 'not-an-array',
+  }
+  const warnings = hookConfigWarnings({ hooks })
   assert.equal(warnings.length, 4)
   assert.match(warnings[0], /PreToolUse\[0\]\.matcher/)
   assert.match(warnings[1], /type "prompt" is not supported/)
   assert.match(warnings[2], /command must be a non-empty string/)
   assert.match(warnings[3], /hooks\.Stop must be an array/)
   assert.deepEqual(hookConfigWarnings({ hooks: {} }), [])
+  const validation = validateHookConfig(hooks)
+  assert.equal(validation.valid, false)
+  assert.equal(validation.hints.length, warnings.length)
+  assert.deepEqual(validateHookConfig({}), { valid: true, hints: [] })
 })
 
 test('once tracker remembers a hook per session with a bounded session map', () => {

@@ -23,9 +23,8 @@ JSON 映射成 DSH 的放行、拒绝、询问、阻断、输出替换或上下�
 - **PostToolUse 输出替换（DSH 扩展）**：`PostToolUse`（成功）与
   `PostToolUseFailure` 的 JSON stdout 支持 `hookSpecificOutput.content`
   （非空字符串或 1–64 个内容块数组），替换工具结果内容。
-- **配置页校验（0.5.0）**：Plugins 页 `plugins.row.config` 表单可编辑
-  `enabled` / `hooks` / `systemPrompt`，本地解析 + `POST /api/dsh-hooks/validate`
-  给出带路径与严重级别的内联提示；error 阻止保存，warning 仅提示。
+- **配置诊断（0.5.0）**：`collectHookHints()` / `validateHookConfig()` 给出带路径与
+  严重级别的结构化提示；`hookConfigWarnings()` 在插件应用时记录诊断。
 - **更多 Notification（0.5.0）**：`permission_prompt`、`question`、
   `idle_prompt`、`error` 四类来源；`matcher` 匹配 `notification_type`。
 - **实时事件推送（0.5.0）**：会话面板用 SSE 接收快照与增量更新，旧 GET
@@ -76,6 +75,10 @@ DSH 的 `approval/request` 载荷不带工具参数，本插件在 `tools/pre-ex
   返回下游 block；下游为 accept 时返回 `{ ...rest, kind: "accept", content,
   additionalContexts? }`，其中丢弃下游 `value`（DSH 不允许同时带 `content` 和
   `value`），并保留下游 `additionalContexts` 与本事件 hook 注入的上下文。
+- 若上游结果是带 `error.info.name === "HookDeniedError"` 的 `PreToolUse` 拒绝，
+  hook 的 `content` 替换不生效，保留 DSH 生成的纠错文本；相关 run 记为 `observed`，
+  原因注明 `replacement skipped for upstream HookDeniedError`。显式 `block` 是另一条
+  决策路径，仍由该 hook 提供阻断反馈。
 - 事件结果记为 `replaced`（优先级：`blocked` > `asked` > `timeout` > `error` >
   `replaced` > `context` > `observed`），面板显示“已替换输出”并使用 brand 色状态点。
 
@@ -84,8 +87,9 @@ DSH 的 `approval/request` 载荷不带工具参数，本插件在 `tools/pre-ex
 - `permission_prompt`：`PermissionRequest` hook 没有 allow/deny 决策、即将
   `return next()` 交给 UI 时发出；载荷附 `tool_name`、`tool_use_id`、`reason`，
   `title` 为 `Approval requested: <tool>`，`message` 取 `reason` 或默认文案。
-- `question`：监听 `user-questions/request`（`(request, next)`），清除空闲计时器、
-  汇总问题后立即 `return next()`，不抢占提问；载荷附 `question_count` 和来自
+- `question`：以 `{ prepend: true }` 监听 `user-questions/request`
+  （`(request, next)`），清除空闲计时器、汇总问题后立即 `return next()`，不抢占
+  提问，也不会被先注册的远程回答器遮蔽；载荷附 `question_count` 和来自
   `wait.callId` 的 `tool_use_id`。
 - `idle_prompt`：`agent/status` 为 `idle` 且 `idleNotification.enabled === true`
   时启动计时器（`delaySeconds` 默认 60 秒）；回到 `running`、`agent/pre-step`、
@@ -95,33 +99,27 @@ DSH 的 `approval/request` 载荷不带工具参数，本插件在 `tools/pre-ex
 - `emitNotification` 统一构造 Claude Code 形状载荷（`hook_event_name:
   "Notification"`、`session_id`、`cwd`、`notification_type`、`title`、
   `message`、扩展字段、`dsh_profile`），跑匹配 hook 并按观察事件记录日志。
+  `dsh_profile` 与审计 `profile` 通过 `ctx.get('profileContext').name` 解析，
+  仅在无该上下文时回退到 Host 的 `process.env.DSH_PROFILE`；`DSH_PROFILE` 是
+  `dsh-shell-env` 每次 shell 执行注入的变量，不能当作 Host 进程环境保证。
 
-## 配置页（0.5.0）
+## 配置方式（0.5.0）
 
-- 客户端通过可选 `ctx.inject(['configForms'], ...)` 拿到 `configForms`，在
-  `plugins.row.config` 注册 key `@will2zhaoyc/dsh-hooks#dsh-hooks` 的条目，
-  slot 的 `inject` 返回 `{ settings: configForms.get('dsh-hooks') }`。
-  `package.json` 的 `dsh.client.inject` 增加
-  `@deepseek-ai/dsh-client-ui-plugin-manager` 与 `@deepseek-ai/dsh-client-ui-settings`；
-  `inject` 顶层仍只有 `['slots', 'locale']`，缺少 `configForms` 时配置页不注册但
-  会话面板仍工作。
-- 表单字段：`enabled` 复选框、`hooks` JSON 文本域、`systemPrompt` 文本域，并注明
-  `env` / `systemPromptOrder` / `idleNotification` / `audit` 只能在 YAML 修改。
-  `summary` 视图返回静态标题。
-- 保存调用 `settings.mutate([{op:'set',path:['enabled'],...},
-  {op:'set',path:['hooks'],...}, {op:'set',path:['systemPrompt'],...}],
-  snapshot.revision)`；`settings.mutate` 返回 boolean，`false` 时保留草稿显示
-  “保存被拒绝”，抛错显示保存失败。只读、保存中、本地 JSON 错误、存在 error hint
-  或校验未就绪时禁用保存。
-- 校验：本地 `JSON.parse` + 对象检查后 250ms 防抖请求
-  `POST /api/dsh-hooks/validate` 并 `AbortController` 取消过期请求；显示
-  error/warning、路径与消息，warning 不阻止保存。Host 侧
-  `collectHookHints(hooks)` / `validateHookConfig(hooks)` 复用全部规则；
-  `handleValidateRequest` 处理坏 JSON/非对象（400）和 `hooks` 非对象（`valid:false`
-  带 `config.hooks` hint）。
+插件不注册配置 slot，也不提供自己的配置页；Plugins 页只用于查看、安装或启用
+bundle。配置直接编辑 profile 的 `cordis.patch.yml` 中 `dsh-hooks` 条目的 `config`，
+字段与示例见 [README](../README.md) 和
+[`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。
+
 - `enabled`、`hooks`、`systemPrompt` 在 Host Config schema 上声明 `.volatile()`，
-  读取时通过 `cosmokit.volatile.write` symbol 识别并 `.get()` 当前值，因此通过配置页
-  保存后无需重装插件即可生效。
+  读取时通过 `cosmokit.volatile.write` symbol 识别并 `.get()` 当前值，因此 DSH
+  更新这些字段后无需重装插件即可生效。`systemPrompt` section 始终注册，其 getter
+  在 `enabled: false` 时返回空；`env` 的安装/撤销由 `loader/volatile-update` 驱动。
+- `collectHookHints(hooks)` 产生结构化 hints：未知事件 warning；`hooks` 组非数组、
+  非法 matcher 正则、不支持 `type`（只支持 `command`）、空命令、非正
+  `timeout`/`timeoutMs`、非法 `onFailure`、非布尔 `async`/`once` 为 error；超过
+  600 秒/600000ms 上限为 warning；同事件重复 handler 为 warning。
+- `validateHookConfig(hooks) => { valid, hints }` 返回同样的规则结果；
+  `hookConfigWarnings(config)` 复用同一套 hints 转为字符串，供插件激活时记录警告。
 
 ## 会话面板可视化
 
@@ -173,8 +171,11 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
   `audit.path` 非空时展开 `~` 并 resolve；否则 `$DSH_HOME/state/dsh-hooks/audit`
   （缺省 `~/.dsh/state/dsh-hooks/audit`）。
 - 文件名 `audit-<profile>-<YYYY-MM-DD>-<part>.jsonl`，日期按 UTC，profile 来自
-  `options.profile ?? env.DSH_PROFILE ?? 'default'` 并净化非法字符。目录 `0700`，
-  文件 `0600`（`openSync` 后 `chmod`/`fchmod`）。
+  `options.profile ?? env.DSH_PROFILE ?? 'default'` 并净化非法字符；插件传入
+  `ctx.get('profileContext').name`，shell-only 的 `DSH_PROFILE` 只是回退。目录在
+  写入前创建并 `chmod 0700`，文件 `0600`（`openSync` 后 `chmod`/`fchmod`）。
+  这是对配置目录本身的操作，包括用户指定的已有目录，因此 `audit.path` 应指向
+  专用目录，不要指向共享目录或 `~`、`/tmp` 等宽目录。
 - `record(sessionId, event)` 同步构造并排队串行追加一行 JSON：`v:1`、`at`、
   `sessionId`、`profile`、可选 `id`、`event`、可选 `subject`（120 字符截断）、
   `outcome`、`durationMs`、可选 `reason`（400 字符截断，`includeReason:false`
@@ -183,17 +184,20 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
   一次并吞掉，不影响 hook。
 - 轮转：当前文件写入前若 `size > 0 && size + lineBytes > maxFileBytes` 则关闭并
   打开 `part + 1`；跨 UTC 日期切新文件；单条记录本身超过上限时独占一个文件。
-- `query({sessionId, limit, before})` 读取匹配 `^audit-.*\.jsonl$` 的文件，容忍
-  坏行/非 v1，按 `sessionId` 和 `at < before` 过滤，按 `at` 降序返回
-  `{ entries, hasMore, nextBefore? }`，`before` 为排他上界；`limit` 限制在
-  1..200。
+- `query({sessionId, limit, cursor, before})` 读取匹配 `^audit-.*\.jsonl$` 的文件，
+  容忍坏行/非 v1。每条内部记录带 `(at, 文件名, 行号)`，按 at 降序、文件名降序、
+  行号降序稳定排序；结果只返回原对象。返回 `{ entries, hasMore, nextCursor?,
+  nextBefore? }`，`nextCursor` 是 `c1.` 前缀的不透明字符串，`nextBefore` 是同一
+  值的兼容别名；后续传 `cursor`（或把 `before` 传成字符串游标）严格继续。数字
+  `before` 仍保留旧版 `at < before` 语义。游标可跨同 at 记录、跨文件和同 at
+  追加后的翻页无重无漏；`limit` 限制在 1..200。
 - `prune()` 按 mtime 删除超过 `retentionDays` 的文件（跳过当前打开文件），再按
   mtime 从旧到新删除直到总量不超过 `maxTotalBytes`（同样跳过当前打开文件）。
   `apply()` 启动时尽力调用一次；插件销毁时 `dispose()` 等待队列并关闭句柄，幂等。
-- 路由 `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…`（`handleAuditRequest`）
-  校验参数并返回 `{ ok, enabled, sessionId, entries, hasMore, nextBefore? }`；
-  关闭时返回 `enabled:false` 空列表；每次请求扫描审计文件，成本由保留期与总量
-  上限约束。
+- 路由 `GET /api/dsh-hooks/audit?sessionId=…&limit=…&cursor=…`（`handleAuditRequest`）
+  校验参数并返回 `{ ok, enabled, sessionId, entries, hasMore, nextCursor?,
+  nextBefore? }`；`before` 接受数字时间戳或游标。非法 `cursor` 返回 400；关闭时
+  返回 `enabled:false` 空列表；每次请求扫描审计文件，成本由保留期与总量上限约束。
 
 ## 配置
 
@@ -204,7 +208,7 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
 |---|---|---|---|
 | `enabled` | boolean | `true` | `false` 时跳过 hooks、`env`、`systemPrompt`、通知和事件记录 |
 | `hooks` | object | `{}` | 按事件名分组的 Claude Code 形状 hooks |
-| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入，插件销毁时恢复 |
+| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入；禁用或销毁时恢复，重新启用时再写入 |
 | `systemPrompt` | string | `''` | 内联的常驻系统提示词；空字符串不添加 section |
 | `systemPromptOrder` | number | `995` | system prompt section 的顺序 |
 | `idleNotification` | object | `{ enabled: false, delaySeconds: 60 }` | 空闲通知 |
@@ -262,11 +266,12 @@ Web profile 中，插件会在会话面板（Conversation 标题旁的头部开�
   shell 选择和策略由 DSH 执行器决定，hook 继承该策略。
 - 事件上匹配的多个 hook 并行执行，重复 handler 去重；`PreToolUse` 决策优先级为
   `deny` > `ask` > allow。非法的 `type` / matcher 会在插件激活时给出警告并跳过。
-- `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
-  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env`、提示词、通知和事件记录。
+- `systemPrompt` 是内联文本，不是文件路径。`env` 写入 Host 尚未设置的变量；
+  `enabled: false` 时撤销、插件销毁时恢复，重新启用时再写入；禁用会同时跳过事件、
+  `env`、提示词、通知和事件记录。
 - 配置是插件行的 DSH Config，由 DSH 随插件加载。它不再来自单独的外部文件，也不会
   在每个事件上重读。`enabled` / `hooks` / `systemPrompt` 是 `.volatile()` 字段，
-  供配置页实时读写；其余字段只在 YAML 修改。
+  DSH 更新它们时无需重装插件；`loader/volatile-update` 会同步 `env` 的安装/撤销。
 
 完整的示例配置见
 [`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。
@@ -285,8 +290,8 @@ DSH 的已认证 connection。
 ## 关闭
 
 在 **Plugins** 中禁用/移除 `dsh-hooks`；或在 profile 的 `cordis.patch.yml` 的
-`dsh-hooks` 行 `config` 中设 `enabled: false`（或配置页取消勾选保存）。后者会跳过
-hooks、`env`、`systemPrompt`、通知和事件记录。
+`dsh-hooks` 行 `config` 中设 `enabled: false`。后者会跳过 hooks、`env`、
+`systemPrompt`、通知和事件记录。
 
 ## 从 0.1.x 迁移
 

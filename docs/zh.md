@@ -8,15 +8,17 @@
 `ctx.shell` 执行命令，把退出码和 JSON 映射成 DSH 的放行、拒绝、询问、阻断或上下文
 注入。
 
-当前版本：**0.5.0**。支持 DSH `>=0.3.0-rc.4 <0.4.0`。0.5.0 在原有引擎上增加了：
-Plugins 页原生配置表单与内联校验、`PostToolUse` / `PostToolUseFailure` 的输出
-`content` 替换、四类 `Notification` 来源、会话面板的 SSE 事件推送（保留 GET 轮询
-兜底），以及可选的持久化 JSONL 审计日志。新增 API 已按本机 DSH `0.3.0-rc.4` 源码
-核对；**0.5.0 只完成了自动化单测，真机实测待交接执行**，见
-[VERIFICATION.md](VERIFICATION.md) 与 [HANDOFF-0.5.0.md](HANDOFF-0.5.0.md)。
-自动化测试 78 个（12 hook-runner、43 event-handler、12 audit、8 client、3 example）。
-变更见 [CHANGELOG.md](../CHANGELOG.md)，见 [TEST-MATRIX.md](TEST-MATRIX.md) 和
-[ISSUES.md](ISSUES.md)。
+当前版本：**0.5.0**。支持 DSH `>=0.3.0-rc.4 <0.4.0`。0.5.0 在原有引擎上增加了
+`PostToolUse` / `PostToolUseFailure` 的输出 `content` 替换、四类 `Notification`
+来源、会话面板的 SSE 事件推送（保留 GET 轮询兜底），以及可选的持久化 JSONL
+审计日志。新增 API 已按本机 DSH `0.3.0-rc.4` 源码核对。2026-12-20 的更新增加了
+回归测试，并实测了真实 payload 的 `dsh_profile`、`enabled`/`env`/`systemPrompt`
+实时切换、审计分页/权限与拒绝原因保护、真实提问弹窗及通知、成功/失败的通用输出替换，
+以及 re-apply 后的 SSE 实时更新，见
+[VERIFICATION.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/VERIFICATION.md) 与 [TEST-MATRIX.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/TEST-MATRIX.md)。
+自动化测试 83 个（12 hook-runner、47 event-handler、16 audit、5 client、3 example）。
+变更见 [CHANGELOG.md](../CHANGELOG.md)，见 [TEST-MATRIX.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/TEST-MATRIX.md) 和
+[ISSUES.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/ISSUES.md)。
 
 ## 安装
 
@@ -73,6 +75,9 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 - 有替换时仍会调用下游 `next()`：下游 `block` 仍然胜出；下游
   `additionalContexts` 保留；替换生效时丢弃下游 `value`（DSH 的
   `PostToolDecision` 不能同时带 `content` 和 `value`）；
+- `PreToolUse` 的拒绝会变成带 `HookDeniedError` 信息的失败结果；后续 hook
+  的 `content` 替换会被跳过（该 run 记为 `observed` 并注明跳过原因）；显式的
+  post-hook `block` 仍按自身约定提供阻断反馈；
 - 事件结果记为 `replaced`，面板显示“已替换输出”，并计入 `counts.replaced`。
 
 ### Notification 来源
@@ -82,7 +87,7 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 | `notification_type` | 触发点 | 关键载荷 |
 |---|---|---|
 | `permission_prompt` | `approval/request` 中 `PermissionRequest` 没有 allow/deny 决策、即将交给 UI 时 | `tool_name`、`tool_use_id`、`reason`，`title` 为 `Approval requested: <tool>` |
-| `question` | 每次 `user-questions/request`（监听后立即 `next()`，不抢占提问） | `title` 取第一条问题的 `header`（缺省 `Question`），`message` 为问题文本拼接，`question_count`、`tool_use_id`（来自 `wait.callId`） |
+| `question` | 每次 `user-questions/request`（`prepend` 监听后立即 `next()`，不抢占提问且不被远程回答器遮蔽） | `title` 取第一条问题的 `header`（缺省 `Question`），`message` 为问题文本拼接，`question_count`、`tool_use_id`（来自 `wait.callId`） |
 | `idle_prompt` | `agent/status` 变为 `idle` 且 `idleNotification.enabled: true`，等待 `delaySeconds` 后仍空闲 | `title` 为 `Waiting for input`；`running`、`agent/pre-step`、`agent/disposed`、提问和 error 都会取消计时器 |
 | `error` | `agent/error` | `message` 为错误消息，附带 `turn`、`step` |
 
@@ -96,13 +101,13 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
 |---|---|---|---|
 | `enabled` | boolean | `true` | `false` 时跳过 hooks、`env`、`systemPrompt`、通知和事件记录 |
 | `hooks` | object | `{}` | 按事件名分组的 Claude Code 形状 hooks |
-| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入，插件销毁时恢复 |
+| `env` | object | `{}` | 额外环境变量，只在 Host 未设置该变量时写入；`enabled` 变为 false 或插件销毁时恢复，重新启用时再写入 |
 | `systemPrompt` | string | `''` | 内联的常驻系统提示词；空字符串不添加 section |
 | `systemPromptOrder` | number | `995` | system prompt section 的顺序 |
 | `idleNotification` | object | `{ enabled: false, delaySeconds: 60 }` | 空闲通知：agent 保持空闲 `delaySeconds` 秒后发出 `idle_prompt` |
 | `audit` | object | 见下 | 可选的持久化 JSONL 审计日志 |
 | `audit.enabled` | boolean | `false` | 默认关闭，不创建目录 |
-| `audit.path` | string | `''` | 审计目录；空则用 `$DSH_HOME/state/dsh-hooks/audit`（默认 `~/.dsh/state/dsh-hooks/audit`） |
+| `audit.path` | string | `''` | 审计目录；空则用 `$DSH_HOME/state/dsh-hooks/audit`（默认 `~/.dsh/state/dsh-hooks/audit`）。写入时会把配置的已有目录收紧到 `0700`，请使用专用目录 |
 | `audit.retentionDays` | number | `30` | 启动时删除 mtime 早于该天数的审计文件 |
 | `audit.maxFileBytes` | number | `10485760` | 单文件超过该字节数时轮转到下一个 part |
 | `audit.maxTotalBytes` | number | `104857600` | 审计目录总量超过该字节数时从最旧文件开始删除 |
@@ -171,35 +176,24 @@ BASH_ENV 自动激活 mise，以及常驻 policy。把脚本复制到 `~/.dsh/ho
   `rejected`；没有决策或退出码 `2`（按 Claude Code 约定不视为决策）时继续交给 UI 审批。
   `tool_input` 从之前缓存的 `PreToolUse` 调用补齐，因为 DSH 的 `approval/request`
   本身不带参数；`updatedInput` 不支持。
-- `systemPrompt` 是内联文本，不是文件路径。`env` 在插件激活时写入 Host 尚未设置的
-  变量，插件销毁时恢复；`enabled: false` 会同时跳过事件、`env`、提示词、通知和事件记录。
-- `enabled`、`hooks`、`systemPrompt` 是 `.volatile()` 字段，会暴露给 DSH 配置编辑器，
-  在配置页保存后由 Host 实时更新；`env`、`systemPromptOrder`、`idleNotification`、
-  `audit` 只在 YAML 中配置。
+- `systemPrompt` 是内联文本，不是文件路径。`env` 写入 Host 尚未设置的变量，
+  `enabled: false` 时撤销、插件销毁时恢复，重新启用时重新写入；
+  `enabled: false` 会同时跳过事件、`env`、提示词、通知和事件记录。
+- `enabled`、`hooks`、`systemPrompt` 是 `.volatile()` 字段，DSH 更新这些字段时无需
+  重装插件；`loader/volatile-update` 会同步安装或撤销 `env`。
 - 配置由 DSH 随插件加载，不再读取单独的外部文件，也不在每个事件重读。
 
-### 配置页与校验
+### 配置方式与诊断
 
-Web 的 Plugins 页中，`dsh-hooks` 行通过 `plugins.row.config`（key
-`@will2zhaoyc/dsh-hooks#dsh-hooks`）注册 **Hooks configuration** 表单：
+插件不提供自己的配置页，也不注册配置 slot。Plugins 页中 `dsh-hooks` 只显示 bundle
+及其组件；配置直接编辑 profile 的 `cordis.patch.yml` 中 `dsh-hooks` 条目的
+`config` 字段，字段见上表和 [README](../README.md)。插件 Config 由 DSH 随插件加载。
 
-- 可编辑 `enabled`（复选框）、`hooks`（JSON 文本）和 `systemPrompt`（文本）；
-  表单会注明 `env`、`systemPromptOrder`、`idleNotification`、`audit` 只能在 YAML 中修改。
-- 保存通过 `settings.mutate` 一次原子提交三个 `set` 操作，并带当前 snapshot 的
-  `revision` 作为写栅栏；只读、保存中、JSON 错误、存在 error 级 hint 或校验不可用时
-  保存按钮禁用。保存被拒绝时保留草稿并提示，不会丢改动。
-- 校验先做本地 JSON 解析与对象检查（`hooks` 必须是对象），再以 250ms 防抖调用
-  `POST /api/dsh-hooks/validate`（请求体 `{ "hooks": … }`）。响应
-  `{ ok: true, valid, hints }`，hint 为 `{ path, message, severity: "error" | "warning" }`。
-  error 阻止保存；warning（未知事件、重复 handler、超时超过 600 秒上限等）只提示。
-  请求体非法 JSON 或非对象返回 400；`hooks` 不是对象时返回 `valid: false` 和
-  `config.hooks` 提示。
-- 校验规则覆盖：未知事件、matcher 非字符串或非法正则、`hooks` 组非数组、不支持
-  `type`（仅支持 `command`）、空命令、非正/超上限的 `timeout` / `timeoutMs`、
-  非法 `onFailure`、非布尔 `async` / `once`、同一事件内重复 handler。
-  Host 导出 `collectHookHints()` 与 `validateHookConfig()` 复用同一套规则。
-- `POST /api/dsh-hooks/validate` 与其他 `/api/dsh-hooks/*` 路由一样只在可选的
-  `connection` 服务存在时注册；没有它时客户端提示校验不可用并禁用保存。
+Host 导出 `collectHookHints()` 与 `validateHookConfig()` 供调用方获取带路径的诊断，
+`hookConfigWarnings()` 在插件应用时报告格式有误的配置。诊断覆盖未知事件、matcher
+非字符串或非法正则、`hooks` 组非数组、不支持 `type`（仅支持 `command`）、空命令、
+非正/超上限的 `timeout` / `timeoutMs`、非法 `onFailure`、非布尔 `async` / `once`，
+以及同一事件内重复 handler。
 
 完整的示例配置见
 [`examples/toolchain/config.patch.yml`](../examples/toolchain/config.patch.yml)。
@@ -234,7 +228,7 @@ Web 的 Plugins 页中，`dsh-hooks` 行通过 `plugins.row.config`（key
   `x-accel-buffering: no`。连接后先发一条 `event: snapshot`（载荷与 GET 会话路由
   相同），之后每个新事件发一条 `event: update`（`ok`、`sessionId`、`event`、
   `total`、`retained`、`revision`、`counts`），每 20 秒发一条 `: ping` 注释。
-  请求 abort、流被 cancel 或消费者积压过多时关闭流并退订。浏览器用 fetch 流读取并
+  请求 abort、流被 cancel、消费者积压过多或插件释放时关闭流并退订。浏览器用 fetch 流读取并
   按 `revision` 连续合并；如果流路由不可用（404/405/501）或返回的不是事件流，
   自动回退到每 2 秒轮询 GET 路由；revision 跳号会重连拿新快照，重连退避从
   500ms 增至 8s。流或轮询失败时保留上次列表并显示“重试”提示，首次失败只显示提示。
@@ -249,18 +243,21 @@ Web 的 Plugins 页中，`dsh-hooks` 行通过 `plugins.row.config`（key
 以及 `runs`（`hook`、`outcome`、`durationMs`，可选 `code` / `timedOut` /
 `reason`）。不写提示词、工具输入或 stdout。
 
-- 目录以 `0700` 创建，文件以 `0600` 追加；写入串行排队，写失败只警告一次且不影响
+- 目录以 `0700` 创建，写入时也把已有目录收紧到 `0700`；文件以 `0600` 追加；
+  写入串行排队，写失败只警告一次且不影响
   hook 执行。
 - 按 UTC 日期和 `maxFileBytes` 轮转 part；单条记录本身超过上限时独占一个文件。
 - `prune()` 在插件启动时尽力执行，也导出给调用方：先删除 mtime 早于
   `retentionDays` 的文件，再按最旧优先删除直到总量不超过 `maxTotalBytes`；
   跳过当前打开的文件。
 - `audit.includeReason: false` 时不记录任何 reason（顶层和 runs）。
-- 读取路由 `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…`：`sessionId`
-  必填（最长 256），`limit` 默认 50、上限 200，`before` 为可选的 `at` 排他上界
-  （必须为数字）；按 `at` 新→旧返回 `{ ok, enabled, sessionId, entries, hasMore,
-  nextBefore? }`，跳过坏行和非 v1 记录；关闭时返回 `enabled: false` 和空列表。
-  缺少/过长 `sessionId` 或非法 `before` 返回 400。该路由每次请求扫描审计文件，
+- 读取路由 `GET /api/dsh-hooks/audit?sessionId=…&limit=…&cursor=…`：`sessionId`
+  必填（最长 256），`limit` 默认 50、上限 200；返回 `{ ok, enabled, sessionId,
+  entries, hasMore, nextCursor? }`，`hasMore` 时把 `nextCursor` 作为下一次的
+  `cursor`。游标包含记录时间和审计文件位置，时间戳相同的记录不会漏；`nextBefore`
+  是同一不透明游标的兼容别名。`before` 仍接受旧版数字 `at` 排他上界，也接受游标。
+  跳过坏行和非 v1 记录；关闭时返回 `enabled: false` 和空列表。缺少/过长
+  `sessionId` 或非法游标/时间戳返回 400。该路由每次请求扫描审计文件，
   读取成本由保留期和总量上限约束；路由与其他 `/api/dsh-hooks/*` 一样挂在需要认证的
   Host connection 上，审计目录应按敏感运维数据保护。
 
@@ -276,8 +273,8 @@ Hook 通过注入的 `ctx.shell` 以 Host 权限运行，并继承 DSH 执行器
 ## 关闭
 
 在 **Plugins** 中禁用/移除 `dsh-hooks`；或在 profile 的 `cordis.patch.yml` 的
-`dsh-hooks` 行 `config` 中设 `enabled: false`（或配置页取消勾选保存）。后者会跳过
-hooks、`env`、`systemPrompt`、通知和事件记录。
+`dsh-hooks` 行 `config` 中设 `enabled: false`。后者会跳过 hooks、`env`、
+`systemPrompt`、通知和事件记录。
 
 ## 从 0.1.x 迁移
 
@@ -308,12 +305,14 @@ hooks、`env`、`systemPrompt`、通知和事件记录。
 
 ## 版本历史
 
-0.5.0 增加 Plugins 页原生配置表单与内联校验、`PostToolUse` / `PostToolUseFailure`
-输出 `content` 替换、四类 `Notification` 来源（`permission_prompt`、`question`、
-`idle_prompt`、`error`）、会话面板 SSE 事件推送（保留 GET 轮询兜底）以及可选的
-持久化 JSONL 审计日志和读取路由；`enabled` / `hooks` / `systemPrompt` 改为
-volatile 配置字段，新增 `idleNotification` 和 `audit` 配置；`engines.dsh` 调整为
-`>=0.3.0-rc.4 <0.4.0`。测试从 51 增至 78，0.5.0 的真机实测待执行。
+0.5.0 增加 `PostToolUse` / `PostToolUseFailure` 输出 `content` 替换、四类
+`Notification` 来源（`permission_prompt`、`question`、`idle_prompt`、`error`）、
+会话面板 SSE 事件推送（保留 GET 轮询兜底）以及可选的持久化 JSONL 审计日志和
+读取路由；`enabled` / `hooks` / `systemPrompt` 改为 volatile 配置字段，新增
+`idleNotification` 和 `audit` 配置；`engines.dsh` 调整为
+`>=0.3.0-rc.4 <0.4.0`。配置位于 profile 的 `cordis.patch.yml`，没有插件自带的
+配置表单。测试从 51 增至 83；真机验证覆盖真实提问、通用输出替换和 SSE UI，
+见 [VERIFICATION.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/VERIFICATION.md)。
 
 0.4.0 补齐与 Claude Code 对齐、且 DSH 事件模型支持的能力：并行执行与 handler 去重、
 `once` / `async` / `onFailure` 字段、DSH hook 环境变量、`SessionStart` /
@@ -339,10 +338,12 @@ npm ci
 npm test
 ```
 
-78 个测试（12 hook-runner、43 event-handler、12 audit、8 client、3 example）；
-命令 hook 的测试使用 `test/shell.mjs` 的 fake shell；CI 在 Node 22/24 上跑同一套命令。
+83 个测试（12 hook-runner、47 event-handler、16 audit、5 client、3 example）；
+命令 hook 的测试使用 `test/shell.mjs` 的 fake shell；`npm test` 通过
+`scripts/test.mjs` 移除继承的 `DSH_PROFILE` 和 `DSH_HOME`，在 DSH shell 中运行结果一致；
+CI 在 Node 22/24 上跑同一套命令。
 
-`npm publish` 会先运行 `npm run check:release` 和 `npm test`；CI 也运行同一项检查。DSH 的 `PreToolUse` 发布守卫（`examples/toolchain/release-guard.mjs`）只额外保护经过 DSH 的命令，终端直接执行 `npm publish` 仍依赖 npm 自身拦截。详见 [RELEASE.md](RELEASE.md)。
+`npm publish` 会先运行 `npm run check:release` 和 `npm test`；CI 也运行同一项检查。DSH 的 `PreToolUse` 发布守卫（`examples/toolchain/release-guard.mjs`）只额外保护经过 DSH 的命令，终端直接执行 `npm publish` 仍依赖 npm 自身拦截。详见 [RELEASE.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/RELEASE.md)。
 
 ## 许可证
 

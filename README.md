@@ -20,16 +20,18 @@ does not rename or reinstall the plugin.
 ## Status
 
 Current version: **0.5.0**. Supported DSH: `>=0.3.0-rc.4 <0.4.0`. The 0.5.0
-engine adds a native Plugins-page configuration form with inline validation,
-`PostToolUse` / `PostToolUseFailure` output `content` replacement, four
-`Notification` sources, a Server-Sent Events event stream for the Session
+engine adds `PostToolUse` / `PostToolUseFailure` output `content` replacement,
+four `Notification` sources, a Server-Sent Events event stream for the Session
 panel, and an opt-in persistent JSONL audit log. Its APIs were checked against
-the installed DSH `0.3.0-rc.4` source; the 0.5.0 changes have unit coverage but
-their live pass is pending. See [VERIFICATION.md](docs/VERIFICATION.md) and
-[HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md) for the live-test handoff. The engine
-has 78 automated tests (12 hook-runner, 43 event-handler, 12 audit module, 8
-client module, 3 toolchain example). See [TEST-MATRIX.md](docs/TEST-MATRIX.md)
-and [ISSUES.md](docs/ISSUES.md).
+the installed DSH `0.3.0-rc.4` source. The 2026-12-20 update added regression
+tests and live checks for profile payloads, `enabled`/`env`/`systemPrompt`
+transitions, audit pagination/permissions, denial preservation, a real
+user-question dialog and its notification, generic content replacement on
+success/failure, and SSE updates through re-apply. See
+[VERIFICATION.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/VERIFICATION.md), [TEST-MATRIX.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/TEST-MATRIX.md),
+and [ISSUES.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/ISSUES.md). The engine has 83 automated tests (12
+hook-runner, 47 event-handler, 16 audit module, 5 client module, 3 toolchain
+example).
 
 ## Install
 
@@ -66,13 +68,13 @@ Configure the plugin on its `dsh-hooks` line in the profile's
 |---|---|---|---|
 | `enabled` | boolean | `true` | `false` skips hooks, `env`, `systemPrompt`, notifications, and event recording |
 | `hooks` | object | `{}` | Claude Code-shaped hooks keyed by event name |
-| `env` | object | `{}` | Extra environment variables, set only when the Host has not already set them and restored when the plugin is disposed |
+| `env` | object | `{}` | Extra environment variables, set only when the Host has not already set them; removed when `enabled` becomes false or the plugin is disposed, and restored when re-enabled |
 | `systemPrompt` | string | `''` | Inline always-on prompt; an empty string adds no section |
 | `systemPromptOrder` | number | `995` | Order of the system prompt section |
 | `idleNotification` | object | `{ enabled: false, delaySeconds: 60 }` | Emit `Notification` with `notification_type: "idle_prompt"` after the agent stays idle for `delaySeconds` |
 | `audit` | object | see below | Opt-in persistent JSONL audit log |
 | `audit.enabled` | boolean | `false` | `true` writes hook events to the audit log; the default creates no directory |
-| `audit.path` | string | `''` | Audit directory; empty uses `$DSH_HOME/state/dsh-hooks/audit` (default `~/.dsh/state/dsh-hooks/audit`) |
+| `audit.path` | string | `''` | Audit directory; empty uses `$DSH_HOME/state/dsh-hooks/audit` (default `~/.dsh/state/dsh-hooks/audit`). The configured directory is tightened to `0700` on write, so use a dedicated directory |
 | `audit.retentionDays` | number | `30` | Delete audit files older than this many days on startup |
 | `audit.maxFileBytes` | number | `10485760` | Rotate to the next part when a file would exceed this many bytes |
 | `audit.maxTotalBytes` | number | `104857600` | Delete oldest files when the audit directory exceeds this size |
@@ -160,45 +162,41 @@ Configure the plugin on its `dsh-hooks` line in the profile's
   downstream `tools/post-execute` waterfall is still called: a downstream
   block still wins, downstream `additionalContexts` are preserved, and when a
   replacement is applied the downstream `value` is dropped because DSH cannot
-  carry both `content` and `value`.
+  carry both `content` and `value`. A `PreToolUse` denial is marked
+  `HookDeniedError`; a post hook's `content` replacement is skipped for that
+  denial (its run is recorded as `observed` with the skip reason). An explicit
+  post-hook `block` still supplies its own block feedback.
 - `Notification` fires for four `notification_type` values:
   `permission_prompt` (an approval request handed to the UI because
   `PermissionRequest` made no claim), `question` (a `user-questions/request`
   prompt), `idle_prompt` (optional via `idleNotification`), and `error`
-  (`agent/error`). `matcher` matches the `notification_type`.
+  (`agent/error`). `matcher` matches the `notification_type`. The question
+  observer uses `prepend` and always delegates with `next()`, so DSH's remote
+  answerer cannot shadow it.
 - `systemPrompt`, `env`, `idleNotification`, and `audit` are DSH extensions,
   not Claude Code fields. `systemPrompt` is inline text registered at
   `systemPromptOrder` (default 995); `env` writes only variables the Host has
   not already set and restores them when the plugin is disposed.
 - Configuration is part of the DSH plugin Config and is loaded by DSH with the
   plugin. The engine does not read a separate config file or re-read it per
-  event. `enabled`, `hooks`, and `systemPrompt` are exposed as editable
-  volatile fields on the Plugins page configuration form (below).
+  event. `enabled`, `hooks`, and `systemPrompt` are volatile Config fields, so
+  DSH applies changes to them without reinstalling the plugin.
 
-## Configuration page
+## Configuration changes
 
-On the Plugins page, the `dsh-hooks` row has a **Configure** view registered at
-the `plugins.row.config` slot (key `@will2zhaoyc/dsh-hooks#dsh-hooks`). It edits
-`enabled`, the `hooks` object as JSON text, and `systemPrompt`; `env`,
-`systemPromptOrder`, `idleNotification`, and `audit` stay YAML-only and the
-form notes that. Changes are saved with one atomic config mutation fenced by
-the snapshot revision; the form is disabled while read-only, saving, or invalid.
+There is no plugin-owned configuration page. On the Plugins page, `dsh-hooks`
+appears as a bundle with its component row, but it has no **Configure** view
+and registers no configuration slot. Edit the `config` mapping on its entry in
+the profile's `cordis.patch.yml`; the table above lists every field. The DSH
+plugin Config is loaded with the plugin.
 
-- Validation layers local JSON parsing / object checking (`hooks` must be an
-  object) with a 250 ms debounced call to `POST /api/dsh-hooks/validate`
-  (`{ "hooks": … }`). The response is `{ ok: true, valid, hints }`, where each
-  hint is `{ path, message, severity: "error" | "warning" }`. Errors block
-  saving; warnings (unknown event, duplicate handler, timeout above the
-  600 s cap) are shown but do not block. The route is registered only while
-  the optional `connection` service is available; without it the form reports
-  validation unavailable and keeps saving disabled. A malformed request body
-  returns HTTP 400.
-- Unknown hook events, invalid matcher regexes, unsupported `type` values
-  (only `command` runs), empty commands, non-positive or oversized timeouts,
-  invalid `onFailure` / `async` / `once` values, and duplicate handlers are
-  reported with a path such as `hooks.PreToolUse[0].hooks[1].timeout`.
-  `collectHookHints()` and `validateHookConfig()` expose the same rules to
-  Host code.
+`collectHookHints()` and `validateHookConfig()` expose path-addressed
+diagnostics to Host code, and `hookConfigWarnings()` reports malformed entries
+when the plugin is applied. Unknown hook events, invalid matcher regexes,
+unsupported `type` values (only `command` runs), empty commands, non-positive
+or oversized timeouts, invalid `onFailure` / `async` / `once` values, and
+duplicate handlers are reported with a path such as
+`hooks.PreToolUse[0].hooks[1].timeout`.
 
 ### Migrating from 0.1.x
 
@@ -304,7 +302,9 @@ plus `tool_name` / `tool_use_id` / `reason` for `permission_prompt`,
 `question_count` / `tool_use_id` for `question`, and `turn` / `step` for
 `error`; `SubagentStart` adds `agent_id`, `parent_session_id`, `agent_type`,
 `run_id`, `provider`, and `local`; `Stop` adds `stop_hook_active`; observer
-events add their own fields.
+events add their own fields. `dsh_profile` and the audit `profile` come from
+DSH's `profileContext` (falling back to a Host `DSH_PROFILE` only when that
+context is absent), not from the per-shell `DSH_PROFILE` tool environment.
 
 ## Audit log
 
@@ -317,7 +317,7 @@ Records contain `v: 1`, `at`, `sessionId`, `profile`, optional `id`, `event`,
 optional `subject`, `outcome`, `durationMs`, optional clipped `reason`, and
 `runs` (`hook`, `outcome`, `durationMs`, optional `code` / `timedOut` /
 `reason`). They never contain prompts, tool inputs, or stdout. The directory is
-created `0700` and files `0600`; writes are serialized and a write failure
+created or tightened to `0700` on write, and files are `0600`; writes are serialized and a write failure
 warns once without affecting hooks. Files rotate by UTC date and
 `maxFileBytes` (a single record larger than the limit stays alone in its file),
 and `prune()` (run best-effort at startup) removes files older than
@@ -325,14 +325,18 @@ and `prune()` (run best-effort at startup) removes files older than
 the currently open file. `audit.includeReason: false` omits reasons.
 
 The authenticated exact route
-`GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` returns newest-first
-entries for one Session: `limit` defaults to 50 and caps at 200; `before` is an
-optional exclusive upper bound on `at`; the response is
-`{ ok, enabled, sessionId, entries, hasMore, nextBefore? }`. Corrupt lines and
-non-v1 records are skipped. While disabled it returns `enabled: false` with an
-empty list. A missing or overlong `sessionId`, or a non-numeric `before`,
-returns HTTP 400. The route scans the audit files on request, so the retention
-and total-size limits bound the read cost.
+`GET /api/dsh-hooks/audit?sessionId=…&limit=…&cursor=…` returns newest-first
+entries for one Session: `limit` defaults to 50 and caps at 200. The response
+is `{ ok, enabled, sessionId, entries, hasMore, nextCursor? }`; when
+`hasMore` is true, pass `nextCursor` as `cursor`. The cursor includes the
+record's timestamp and audit-file position, so records sharing an `at` are not
+lost. `nextBefore` is retained as an alias of the same opaque cursor.
+`before` still accepts a legacy numeric exclusive `at` bound; it also accepts
+an opaque cursor. Corrupt lines and non-v1 records are skipped. While disabled
+it returns `enabled: false` with an empty list. A missing or overlong
+`sessionId` or an invalid cursor/timestamp returns HTTP 400. The route scans
+the audit files on request, so the retention and total-size limits bound the
+read cost.
 
 ## Safety and limits
 
@@ -356,17 +360,18 @@ and total-size limits bound the read cost.
   metadata (the same clipped fields as the in-memory view: event, subject,
   outcome, duration, hook labels, clipped reasons, timestamps, session/profile
   ids) under the DSH state directory or `audit.path`, not prompts, tool
-  inputs, or stdout. Files are created `0600` in a `0700` directory, rotated
+  inputs, or stdout. Files are created `0600` in a `0700` directory (existing
+  directories are tightened on write), rotated
   by size and UTC date, and pruned by retention days and total size. The read
-  route `GET /api/dsh-hooks/audit?sessionId=…&limit=…&before=…` is exposed on
+  route `GET /api/dsh-hooks/audit?sessionId=…&limit=…&cursor=…` is exposed on
   the same authenticated Host connection as the Session routes; treat the
   directory as sensitive operational data.
 
 ## Disable
 
 Disable or remove the bundle in **Plugins**, or set `enabled: false` in the
-plugin's DSH Config (or the configuration form). To stop a specific hook,
-remove its entry or return `0` early.
+plugin's DSH Config. To stop a specific hook, remove its entry or return `0`
+early.
 
 ## Testing
 
@@ -375,18 +380,21 @@ npm ci
 npm test
 ```
 
-78 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
+83 tests: 12 hook-runner (matching, dedupe, config warnings, decision parsing,
 command hooks, timeout, `once` tracking, environment, hook labels, and
-injected-shell routing), 43 event-handler cases (including parallel execution,
+injected-shell routing), 47 event-handler cases (including parallel execution,
 `onFailure`, `async`, plain-text context, `PostToolUseFailure`,
 `PermissionRequest`, `SubagentStart`, non-zero exit handling, the bounded
 event log, config validation hints, output `content` replacement, the four
-`Notification` sources, the SSE stream, the audit route, and session routes),
-12 audit-module tests (directory resolution, rotation, privacy filtering,
-query/pagination, prune, permissions, failure handling, disposal), 8
-client-module tests (slot registration, locales, config form validation/save,
-SSE merge/fallback), and 3 toolchain example tests. See
-[TEST-MATRIX.md](docs/TEST-MATRIX.md) and [ISSUES.md](docs/ISSUES.md).
+`Notification` sources, the SSE stream and disposal, the audit route, and
+session routes), 16 audit-module tests (directory resolution, rotation,
+privacy filtering, same-timestamp cursor pagination, prune, permissions,
+failure handling, disposal), 5 client-module tests (slot registration, locales,
+absence of the removed configuration form, SSE merge/fallback/reconnect), and
+3 toolchain example tests.
+`npm test` uses `scripts/test.mjs`, which removes inherited `DSH_PROFILE` and
+`DSH_HOME` so the result is the same in a DSH shell. See
+[TEST-MATRIX.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/TEST-MATRIX.md) and [ISSUES.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/ISSUES.md).
 
 ## Development
 
@@ -401,20 +409,21 @@ CI runs both commands on Node 22 and 24.
 runs the same checks. The DSH `PreToolUse` release guard in
 `examples/toolchain/release-guard.mjs` is an extra agent-side guard and does
 not cover commands run directly in a terminal. See
-[docs/RELEASE.md](docs/RELEASE.md).
+[docs/RELEASE.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/RELEASE.md).
 
 ## Versioning
 
-- `0.5.0` adds the native configuration form with inline validation, output
-  `content` replacement on `PostToolUse` / `PostToolUseFailure`, four
+- `0.5.0` adds `PostToolUse` / `PostToolUseFailure` output `content`
+  replacement, four
   `Notification` sources (`permission_prompt`, `question`, `idle_prompt`,
   `error`), the SSE session event stream (with GET polling fallback), and the
   opt-in persistent JSONL audit log with its read route. `enabled`, `hooks`,
   and `systemPrompt` are volatile config fields; `idleNotification` and
   `audit` are added to the Config schema. `engines.dsh` is now
-  `>=0.3.0-rc.4 <0.4.0`. Tests grew from 51 to 78. The 0.5.0 changes are
-  unit-tested; their live DSH pass is pending (see
-  [docs/HANDOFF-0.5.0.md](docs/HANDOFF-0.5.0.md)).
+  `>=0.3.0-rc.4 <0.4.0`. Configuration is edited in the profile's
+  `cordis.patch.yml`; there is no plugin-owned configuration form. Tests grew
+  from 51 to 83. See [docs/VERIFICATION.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/VERIFICATION.md) for live
+  evidence.
 - `0.4.0` brings the engine closer to Claude Code on DSH-native terms:
   parallel matching hooks with dedupe; `once`, `async`, and `onFailure`
   handler fields; DSH hook environment variables; plain-text context from
@@ -448,7 +457,7 @@ not cover commands run directly in a terminal. See
 ## Marketplace
 
 Submission entry, timing, and the icon note live in
-[docs/MARKETPLACE.md](docs/MARKETPLACE.md).
+[docs/MARKETPLACE.md](https://github.com/will2zhaoyc/dsh-hooks/blob/main/docs/MARKETPLACE.md).
 
 ## License
 

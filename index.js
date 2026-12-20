@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, resolve } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
-import { createAuditLog } from './lib/audit-log.js'
+import { createAuditLog, isAuditCursor } from './lib/audit-log.js'
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 600_000
@@ -96,6 +96,22 @@ function configSystemPrompt(config) {
   return typeof value === 'string' ? value : ''
 }
 
+/** Resolve the launched profile from the launcher-owned context, not shell-only env. */
+function resolveProfileName(ctx) {
+  let profileContext
+  try {
+    profileContext = typeof ctx?.get === 'function' ? ctx.get('profileContext') : undefined
+  } catch {
+    profileContext = undefined
+  }
+  if (profileContext && typeof profileContext.name === 'string' && profileContext.name.trim()) {
+    return profileContext.name.trim()
+  }
+  return typeof process.env.DSH_PROFILE === 'string' && process.env.DSH_PROFILE.trim()
+    ? process.env.DSH_PROFILE.trim()
+    : undefined
+}
+
 /** Expand only a leading `~`; leave all other values untouched. */
 function expandHome(value) {
   if (typeof value !== 'string') return value
@@ -149,7 +165,7 @@ export function hookCommandsFor(config, event, matchValue) {
 
 /**
  * Structured warnings/errors for a hooks object. Paths point at the offending
- * entry so configuration pages can show inline hints.
+ * entry so callers can report actionable configuration diagnostics.
  */
 export function collectHookHints(hooks) {
   const hints = []
@@ -253,7 +269,7 @@ export function hookConfigWarnings(config) {
   return collectHookHints(hooks).map((hint) => `${hint.path} ${hint.message}`)
 }
 
-/** Structured validation result used by the Plugins-page config form. */
+/** Structured validation result for host integrations and tooling. */
 export function validateHookConfig(hooks) {
   const hints = collectHookHints(hooks)
   return { valid: !hints.some((hint) => hint.severity === 'error'), hints }
@@ -791,6 +807,7 @@ export function handleSessionEventsStreamRequest(request, eventLog, options = {}
       let closed = false
       let unsubscribe = () => {}
       let timer
+      const abortSignals = []
       const onAbort = () => closeStream()
       const close = () => {
         if (closed) return
@@ -801,11 +818,14 @@ export function handleSessionEventsStreamRequest(request, eventLog, options = {}
         } catch {
           // ignore cleanup errors
         }
-        try {
-          request.signal?.removeEventListener?.('abort', onAbort)
-        } catch {
-          // ignore cleanup errors
+        for (const signal of abortSignals) {
+          try {
+            signal.removeEventListener?.('abort', onAbort)
+          } catch {
+            // ignore cleanup errors
+          }
         }
+        abortSignals.length = 0
         try {
           controller.close()
         } catch {
@@ -847,13 +867,19 @@ export function handleSessionEventsStreamRequest(request, eventLog, options = {}
           counts: update.counts,
         })
       })
-      if (request.signal) {
-        if (request.signal.aborted) {
+      const watchSignal = (signal) => {
+        if (!signal) return true
+        if (signal.aborted) {
           close()
-          return
+          return false
         }
-        request.signal.addEventListener('abort', onAbort, { once: true })
+        signal.addEventListener('abort', onAbort, { once: true })
+        abortSignals.push(signal)
+        return true
       }
+      // Closing the plugin-owned lifetime signal ends streams that were
+      // already returned before route deregistration can reach them.
+      if (!watchSignal(request.signal) || !watchSignal(options.signal)) return
       timer = setInterval(() => {
         write(': ping\n\n')
       }, heartbeatMs)
@@ -873,30 +899,6 @@ export function handleSessionEventsStreamRequest(request, eventLog, options = {}
   })
 }
 
-/** POST /api/dsh-hooks/validate — structured hints for a draft `hooks` object. */
-export async function handleValidateRequest(request) {
-  let body
-  try {
-    body = await request.json()
-  } catch {
-    return jsonResponse({
-      ok: false,
-      error: { code: 'dsh-hooks/bad-json', message: 'request body must be JSON' },
-    }, 400)
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return jsonResponse({
-      ok: false,
-      error: { code: 'dsh-hooks/bad-request', message: 'expected a JSON object with a hooks field' },
-    }, 400)
-  }
-  const hooks = body.hooks === undefined ? {} : body.hooks
-  if (hooks !== null && (typeof hooks !== 'object' || Array.isArray(hooks))) {
-    return jsonResponse({ ok: true, valid: false, hints: [{ path: 'config.hooks', message: 'must be an object keyed by event name', severity: 'error' }] })
-  }
-  return jsonResponse({ ok: true, ...validateHookConfig(hooks) })
-}
-
 /** GET /api/dsh-hooks/audit — owner-only paginated read of the persisted audit log. */
 export async function handleAuditRequest(request, auditLog) {
   const url = new URL(request.url)
@@ -911,12 +913,22 @@ export async function handleAuditRequest(request, auditLog) {
   const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
     ? Math.min(Math.floor(requestedLimit), 200)
     : 50
+  const cursorRaw = url.searchParams.get('cursor')
   const beforeRaw = url.searchParams.get('before')
-  const before = beforeRaw !== null && beforeRaw.trim() !== '' ? Number(beforeRaw) : undefined
-  if (before !== undefined && !Number.isFinite(before)) {
+  let cursor
+  let before
+  if (cursorRaw !== null && cursorRaw.trim() !== '') {
+    cursor = cursorRaw.trim()
+  } else if (beforeRaw !== null && beforeRaw.trim() !== '') {
+    const value = beforeRaw.trim()
+    const numeric = Number(value)
+    if (Number.isFinite(numeric)) before = numeric
+    else cursor = value
+  }
+  if (cursor !== undefined && !isAuditCursor(cursor)) {
     return jsonResponse({
       ok: false,
-      error: { code: 'dsh-hooks/bad-request', message: 'before must be a timestamp' },
+      error: { code: 'dsh-hooks/bad-request', message: 'cursor is invalid' },
     }, 400)
   }
   if (!auditLog || auditLog.enabled !== true) {
@@ -925,6 +937,7 @@ export async function handleAuditRequest(request, auditLog) {
   const result = await auditLog.query({
     sessionId,
     limit,
+    ...(cursor !== undefined ? { cursor } : {}),
     ...(before !== undefined ? { before } : {}),
   })
   return jsonResponse({ ok: true, enabled: true, sessionId, ...result })
@@ -1017,20 +1030,48 @@ export const inject = ['tools', 'systemPrompt', 'shell']
 
 export function apply(ctx, config = {}) {
   const shell = ctx.shell
+  const profile = resolveProfileName(ctx)
   const auditConfig = config?.audit && typeof config.audit === 'object' ? config.audit : {}
-  const auditLog = createAuditLog({ config: auditConfig, profile: process.env.DSH_PROFILE, warn })
+  const auditLog = createAuditLog({ config: auditConfig, profile, warn })
   const hookEvents = createHookEventLog({
     onRecord: (sessionId, event) => auditLog.record(sessionId, event),
   })
   const onceTracker = createOnceTracker()
   const recentCalls = new Map()
   const idleTimers = new Map()
+  const streams = new AbortController()
+  let envCleanup
 
   for (const message of hookConfigWarnings(config)) warn(message)
+
+  const syncEnv = () => {
+    if (configEnabled(config)) {
+      if (envCleanup === undefined) envCleanup = installEnv(config)
+    } else if (envCleanup !== undefined) {
+      envCleanup()
+      envCleanup = undefined
+    }
+  }
+  syncEnv()
+  ctx.on('loader/volatile-update', syncEnv)
 
   ctx.effect(() => () => {
     for (const timer of idleTimers.values()) clearTimeout(timer)
     idleTimers.clear()
+    if (envCleanup !== undefined) {
+      envCleanup()
+      envCleanup = undefined
+    }
+    try {
+      streams.abort()
+    } catch {
+      // dispose must not break plugin teardown
+    }
+    try {
+      hookEvents.dispose()
+    } catch {
+      // dispose must not break plugin teardown
+    }
     try {
       void Promise.resolve(auditLog.dispose()).catch(() => {})
     } catch {
@@ -1096,7 +1137,7 @@ export function apply(ctx, config = {}) {
       title,
       message,
       ...extra,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     void runHooks(config, 'Notification', notificationType, payload, cwd, shell, {
       sessionId,
@@ -1118,10 +1159,10 @@ export function apply(ctx, config = {}) {
       .catch((error) => warn(String(error)))
   }
 
-  if (configEnabled(config)) {
-    ctx.effect(() => installEnv(config))
-    ctx.effect(() => installSystemPrompt(ctx, config))
-  }
+  // The prompt getter follows the volatile enabled flag. Registering the
+  // section once avoids the disabled-at-apply blind spot while still
+  // contributing nothing when hooks are disabled.
+  ctx.effect(() => installSystemPrompt(ctx, config))
 
   // The browser Session panel reads per-session hook outcomes through these
   // authenticated exact routes. `connection` is optional: CLI profiles keep
@@ -1138,13 +1179,9 @@ export function apply(ctx, config = {}) {
         path: '/api/dsh-hooks/session/stream',
         methods: ['GET'],
         requestBody: 'buffered',
-        fetch: (request) => Promise.resolve(handleSessionEventsStreamRequest(request, hookEvents)),
-      }))
-      scope.effect(() => scope.connection.fetch.register({
-        path: '/api/dsh-hooks/validate',
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: (request) => handleValidateRequest(request),
+        fetch: (request) => Promise.resolve(handleSessionEventsStreamRequest(request, hookEvents, {
+          signal: streams.signal,
+        })),
       }))
       scope.effect(() => scope.connection.fetch.register({
         path: '/api/dsh-hooks/audit',
@@ -1166,7 +1203,7 @@ export function apply(ctx, config = {}) {
       session_id: sessionId,
       cwd,
       source,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     const results = await runHooks(config, 'SessionStart', source, payload, cwd, shell, {
       sessionId,
@@ -1324,7 +1361,7 @@ export function apply(ctx, config = {}) {
       tool_name: exec.name,
       tool_input: exec.arguments,
       tool_use_id: exec.callId,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
 
     const runs = []
@@ -1426,6 +1463,7 @@ export function apply(ctx, config = {}) {
     const startedAt = Date.now()
     forgetCall(exec.callId)
     const isError = result?.isError === true
+    const upstreamHookDenial = isError && result?.error?.info?.name === 'HookDeniedError'
     // Claude Code separates success (PostToolUse) from failure
     // (PostToolUseFailure). When only PostToolUse is configured, keep the
     // pre-0.4 behaviour of running it for failed calls too.
@@ -1450,7 +1488,7 @@ export function apply(ctx, config = {}) {
         value: result?.value,
         error: result?.error,
       },
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
 
     let blocked = null
@@ -1520,8 +1558,18 @@ export function apply(ctx, config = {}) {
       const hasContext = typeof context === 'string' && context.trim().length > 0
       if (hasContext) contexts.push(hookMessage(context, 'notice'))
       if (replacement.present) {
-        if (replaceContent === null) replaceContent = replacement.content
-        runs.push(runEntry(hookResult, 'replaced'))
+        if (upstreamHookDenial) {
+          // A PreToolUse denial is still a failed result. Keep a later hook's
+          // content replacement from hiding the corrective text.
+          runs.push(runEntry(
+            hookResult,
+            hasContext ? 'context' : 'observed',
+            'replacement skipped for upstream HookDeniedError',
+          ))
+        } else {
+          if (replaceContent === null) replaceContent = replacement.content
+          runs.push(runEntry(hookResult, 'replaced'))
+        }
       } else if (hasContext) {
         runs.push(runEntry(hookResult, 'context', context))
       } else if (hookResult.code !== 0) {
@@ -1577,7 +1625,7 @@ export function apply(ctx, config = {}) {
       ...(cached && cached.arguments !== undefined ? { tool_input: cached.arguments } : {}),
       ...(req?.callId !== undefined ? { tool_use_id: req.callId } : {}),
       ...(req?.reason !== undefined ? { reason: req.reason } : {}),
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     const results = await runHooks(config, 'PermissionRequest', req?.toolName, hookPayload, cwd, shell, {
       sessionId,
@@ -1682,7 +1730,8 @@ export function apply(ctx, config = {}) {
     return next()
   }, { prepend: true })
 
-  // User-question dialog — observe ask_user_question requests without claiming them.
+  // User-question dialog — observe ask_user_question requests without claiming
+  // them. Prepend so the built-in remote answerer cannot shadow the observer.
   ctx.on('user-questions/request', (request, next) => {
     const agent = request?.agent
     const sessionId = sessionIdOf(agent)
@@ -1711,7 +1760,7 @@ export function apply(ctx, config = {}) {
       })
     }
     return next()
-  })
+  }, { prepend: true })
 
   // Stop — a hook can force another step with a steering message.
   const stopBlocked = new Map()
@@ -1764,7 +1813,7 @@ export function apply(ctx, config = {}) {
       cwd,
       turn,
       stop_hook_active: active,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
 
     const runs = []
@@ -1850,7 +1899,7 @@ export function apply(ctx, config = {}) {
       provider: info?.provider,
       local: info?.local,
       cwd,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     void runHooks(config, 'SubagentStart', subject ?? '*', payload, cwd, shell, {
       sessionId: info?.id,
@@ -1890,7 +1939,7 @@ export function apply(ctx, config = {}) {
       cwd,
       stop_reason: info?.stopReason,
       last_assistant_message: Array.isArray(info?.lastAssistantMessage) ? info.lastAssistantMessage : undefined,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     const pending = runHooks(config, 'SubagentStop', subject ?? '*', payload, cwd, shell, {
       sessionId: info?.id,
@@ -1928,7 +1977,7 @@ export function apply(ctx, config = {}) {
       trigger,
       compaction_id: event?.data?.compactionId,
       source_command_id: event?.data?.sourceCommandId,
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     void runHooks(config, 'PreCompact', trigger, payload, cwd, shell, {
       sessionId: payload.session_id,
@@ -1960,7 +2009,7 @@ export function apply(ctx, config = {}) {
       session_id: session?.id ?? session?.header?.id,
       cwd,
       reason: 'disposed',
-      dsh_profile: process.env.DSH_PROFILE,
+      dsh_profile: profile,
     }
     const pending = runHooks(config, 'SessionEnd', '*', payload, cwd, shell, {
       sessionId: payload.session_id,

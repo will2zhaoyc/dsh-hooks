@@ -199,20 +199,14 @@ function loadPlugin(options = {}) {
       },
     },
     slots,
-    inject(deps, callback) {
-      registrations.push({ type: 'ctx.inject', deps })
-      callback({ slots, configForms: { get: (id) => ({ id }) } })
-    },
   }
   plugin.apply(ctx)
   const sectionReg = registrations.find((item) => item.type === 'register' && item.options.id === 'dsh-hooks')
-  const configReg = registrations.find((item) => item.type === 'register' && item.options.name === 'plugins.row.config')
   return {
     plugin,
     registrations,
     timers,
     HooksSection: sectionReg?.component,
-    ConfigSection: configReg?.component,
   }
 }
 
@@ -323,6 +317,8 @@ test('client module registers the Hook events section and its dictionaries', () 
   }
   assert.equal(en['outcome.replaced'], 'Output replaced')
   assert.equal(zh['outcome.replaced'], '已替换输出')
+  assert.equal(Object.keys(en).some((key) => key.startsWith('config.')), false)
+  assert.equal(Object.keys(zh).some((key) => key.startsWith('config.')), false)
   assert.ok(source.includes(".dsh-hooks-dot[data-outcome='replaced'] { background: var(--dsw-alias-brand-primary); }"))
 
   const injection = registered.find((item) => item.type === 'inject')
@@ -336,233 +332,20 @@ test('client module registers the Hook events section and its dictionaries', () 
   assert.equal(effects.length, 2)
 })
 
-test('client registers the Plugins row config slot when configForms is available', () => {
+test('client registers only the Session panel and exposes no configuration form', () => {
   const runtime = createHookReact()
   const loaded = loadPlugin({ React: runtime.React })
-  const injected = loaded.registrations.find((item) => item.type === 'ctx.inject')
-  assert.deepEqual([...injected.deps], ['configForms'])
-  const configReg = loaded.registrations.find((item) => item.type === 'register' && item.options.name === 'plugins.row.config')
-  assert.ok(configReg)
-  assert.equal(configReg.options.name, 'plugins.row.config')
-  assert.equal(configReg.options.key, '@will2zhaoyc/dsh-hooks#dsh-hooks')
-  assert.equal(configReg.options.locale, 'dsh-hooks')
-  assert.equal(configReg.component.name, 'ConfigSection')
-  assert.deepEqual(JSON.parse(JSON.stringify(configReg.options.inject())), { settings: { id: 'dsh-hooks' } })
-})
-
-test('ConfigSection summary view returns a translated summary without using hooks', () => {
-  const runtime = createHookReact()
-  const { ConfigSection } = loadPlugin({ React: runtime.React })
-  assert.equal(typeof ConfigSection, 'function')
-  const output = ConfigSection({ view: 'summary', t: (key) => `t:${key}` })
-  assert.equal(output, 't:config.summary')
-})
-
-test('ConfigSection renders loading/unavailable and readonly states', () => {
-  const t = (key) => key
-  {
-    const runtime = createHookReact()
-    const { ConfigSection } = loadPlugin({ React: runtime.React })
-    const settings = {
-      getSnapshot: () => ({ status: 'loading', value: null, revision: 0, writable: false }),
-      subscribe: () => () => {},
-    }
-    const mounted = runtime.mount(ConfigSection, { settings, view: 'page', t })
-    assert.ok(textOf(mounted.getTree()).includes('config.loading'))
-    mounted.unmount()
+  const registrations = loaded.registrations.filter((item) => item.type === 'register')
+  assert.equal(registrations.length, 1)
+  assert.equal(registrations[0].options.name, 'conversation.session.panel.section')
+  assert.equal(loaded.registrations.some((item) => item.type === 'ctx.inject'), false)
+  assert.equal('ConfigSection' in loaded, false)
+  for (const locale of loaded.registrations.filter((item) => item.type === 'locale')) {
+    assert.equal(Object.keys(locale.dict).some((key) => key.startsWith('config.')), false)
   }
-  {
-    const runtime = createHookReact()
-    const { ConfigSection } = loadPlugin({ React: runtime.React })
-    const settings = {
-      getSnapshot: () => ({ status: 'unavailable', value: null, revision: 0, writable: false }),
-      subscribe: () => () => {},
-    }
-    const mounted = runtime.mount(ConfigSection, { settings, view: 'page', t })
-    assert.ok(textOf(mounted.getTree()).includes('config.unavailable'))
-    mounted.unmount()
+  for (const removed of ['plugins.row.config', 'configForms', 'api/dsh-hooks/validate', 'ConfigSection', 'dsh-hooks-config']) {
+    assert.equal(source.includes(removed), false, `${removed} must be absent`)
   }
-  {
-    const runtime = createHookReact()
-    const timers = createFakeTimers()
-    const { ConfigSection } = loadPlugin({
-      React: runtime.React,
-      timers,
-      fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, valid: true, hints: [] }) }),
-    })
-    const settings = {
-      getSnapshot: () => ({
-        status: 'ready',
-        value: { enabled: true, hooks: {}, systemPrompt: '' },
-        revision: 1,
-        writable: false,
-      }),
-      subscribe: () => () => {},
-    }
-    const mounted = runtime.mount(ConfigSection, { settings, view: 'page', t })
-    const tree = mounted.getTree()
-    assert.ok(textOf(tree).includes('config.readonly'))
-    const button = findElement(tree, (el) => el.type === 'button')
-    assert.equal(button.props.disabled, true)
-    const checkbox = findElement(tree, (el) => el.type === 'input')
-    assert.equal(checkbox.props.disabled, true)
-    mounted.unmount()
-  }
-  {
-    const runtime = createHookReact()
-    const { ConfigSection } = loadPlugin({ React: runtime.React })
-    const mounted = runtime.mount(ConfigSection, { settings: undefined, view: 'page', t })
-    assert.ok(textOf(mounted.getTree()).includes('config.unavailable'))
-    mounted.unmount()
-  }
-})
-
-test('ConfigSection validates hooks remotely, saves with revision, and resets drafts on revision change', async () => {
-  const runtime = createHookReact()
-  const timers = createFakeTimers()
-  const fetchCalls = []
-  let validationPayload = { ok: true, valid: true, hints: [] }
-  let failValidation = false
-  const fetchImpl = async (url, init) => {
-    fetchCalls.push({ url, init })
-    if (failValidation) throw new Error('network down')
-    return { ok: true, status: 200, json: async () => validationPayload }
-  }
-  const { ConfigSection } = loadPlugin({ React: runtime.React, timers, fetch: fetchImpl })
-
-  let snapshot = {
-    status: 'ready',
-    value: { enabled: true, hooks: { PreToolUse: [{ matcher: '*' }] }, systemPrompt: 'hello' },
-    revision: 3,
-    writable: true,
-  }
-  const listeners = new Set()
-  const mutations = []
-  let mutateResult = true
-  const settings = {
-    getSnapshot: () => snapshot,
-    subscribe(fn) {
-      listeners.add(fn)
-      return () => listeners.delete(fn)
-    },
-    async mutate(ops, revision) {
-      mutations.push({ ops, revision })
-      return mutateResult
-    },
-  }
-  const t = (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key)
-  const mounted = runtime.mount(ConfigSection, { settings, view: 'page', t })
-  const tree = () => mounted.getTree()
-  const hooksArea = () => findElement(tree(), (el) => el.type === 'textarea' && String(el.props.className).includes('dsh-hooks-config-hooks'))
-  const promptArea = () => findElement(tree(), (el) => el.type === 'textarea' && String(el.props.className).includes('dsh-hooks-config-system-prompt'))
-  const saveButton = () => findElement(tree(), (el) => el.type === 'button')
-  const alerts = () => findAll(tree(), (el) => el.props?.role === 'alert')
-
-  assert.equal(timers.pending().length, 1)
-  assert.equal(timers.pending()[0].delay, 250)
-  assert.equal(saveButton().props.disabled, true)
-
-  timers.runAll()
-  await settle()
-  assert.equal(fetchCalls.length, 1)
-  assert.equal(fetchCalls[0].url, 'api/dsh-hooks/validate')
-  assert.equal(fetchCalls[0].init.method, 'POST')
-  assert.equal(fetchCalls[0].init.cache, 'no-store')
-  assert.equal(fetchCalls[0].init.headers.accept, 'application/json')
-  assert.deepEqual(JSON.parse(fetchCalls[0].init.body), { hooks: { PreToolUse: [{ matcher: '*' }] } })
-  assert.equal(saveButton().props.disabled, false)
-  assert.equal(hooksArea().props.value, JSON.stringify({ PreToolUse: [{ matcher: '*' }] }, null, 2))
-  assert.equal(hooksArea().props['aria-invalid'], 'false')
-
-  hooksArea().props.onChange({ target: { value: '{' } })
-  assert.ok(alerts().some((el) => textOf(el).startsWith('config.error.invalidJson')))
-  assert.equal(hooksArea().props['aria-invalid'], 'true')
-  assert.equal(saveButton().props.disabled, true)
-  assert.equal(timers.pending().length, 0)
-
-  hooksArea().props.onChange({ target: { value: '[]' } })
-  assert.ok(alerts().some((el) => textOf(el).startsWith('config.error.hooksObject')))
-  assert.equal(saveButton().props.disabled, true)
-
-  hooksArea().props.onChange({ target: { value: '{"PostToolUse":[]}' } })
-  assert.equal(timers.pending().length, 1)
-  timers.runAll()
-  await settle()
-  assert.equal(fetchCalls.length, 2)
-  assert.deepEqual(JSON.parse(fetchCalls[1].init.body), { hooks: { PostToolUse: [] } })
-  assert.equal(saveButton().props.disabled, false)
-
-  promptArea().props.onChange({ target: { value: 'be nice' } })
-  findElement(tree(), (el) => el.type === 'input').props.onChange({ target: { checked: false } })
-  assert.equal(saveButton().props.disabled, false)
-  saveButton().props.onClick()
-  await settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(mutations)), [{
-    ops: [
-      { op: 'set', path: ['enabled'], value: false },
-      { op: 'set', path: ['hooks'], value: { PostToolUse: [] } },
-      { op: 'set', path: ['systemPrompt'], value: 'be nice' },
-    ],
-    revision: 3,
-  }])
-  assert.ok(findAll(tree(), (el) => el.props?.role === 'status').some((el) => textOf(el) === 'config.saved'))
-
-  snapshot = {
-    status: 'ready',
-    value: { enabled: false, hooks: { Stop: [] }, systemPrompt: 'rev4' },
-    revision: 4,
-    writable: true,
-  }
-  for (const fn of [...listeners]) fn()
-  assert.equal(hooksArea().props.value, JSON.stringify({ Stop: [] }, null, 2))
-  assert.equal(promptArea().props.value, 'rev4')
-  assert.equal(findElement(tree(), (el) => el.type === 'input').props.checked, false)
-  assert.equal(timers.pending().length, 1)
-  assert.equal(saveButton().props.disabled, true)
-
-  validationPayload = {
-    ok: true,
-    valid: false,
-    hints: [{ path: 'hooks.Stop', message: 'bad hook', severity: 'error' }],
-  }
-  timers.runAll()
-  await settle()
-  assert.ok(alerts().some((el) => {
-    const text = textOf(el)
-    return text.includes('config.validation.severity.error') && text.includes('hooks.Stop') && text.includes('bad hook')
-  }))
-  assert.equal(hooksArea().props['aria-invalid'], 'true')
-  assert.equal(saveButton().props.disabled, true)
-
-  failValidation = true
-  hooksArea().props.onChange({ target: { value: '{"Stop":[]}' } })
-  timers.runAll()
-  await settle()
-  assert.ok(alerts().some((el) => textOf(el) === 'config.validation.unavailable'))
-  assert.equal(saveButton().props.disabled, true)
-
-  failValidation = false
-  validationPayload = { ok: true, valid: true, hints: [] }
-  hooksArea().props.onChange({ target: { value: '{"Stop":[1]}' } })
-  timers.runAll()
-  await settle()
-  assert.equal(saveButton().props.disabled, false)
-
-  mutateResult = false
-  saveButton().props.onClick()
-  await settle()
-  assert.ok(alerts().some((el) => textOf(el) === 'config.saveRejected'))
-  assert.equal(hooksArea().props.value, '{"Stop":[1]}')
-
-  mutateResult = true
-  saveButton().props.onClick()
-  await settle()
-  assert.equal(mutations.length, 3)
-  assert.equal(mutations[2].revision, 4)
-  assert.deepEqual(JSON.parse(JSON.stringify(mutations[2].ops[1])), { op: 'set', path: ['hooks'], value: { Stop: [1] } })
-  assert.ok(findAll(tree(), (el) => el.props?.role === 'status').some((el) => textOf(el) === 'config.saved'))
-
-  mounted.unmount()
 })
 
 function createSseStream() {
